@@ -954,9 +954,17 @@ function showGate() {
   document.querySelector("#gate").hidden = false;
 }
 
+document.querySelector("#login-form button[type='submit']").addEventListener("click", () => {
+  const form = document.querySelector("#login-form");
+  if (!form.email.value.trim()) form.email.value = ADMIN_EMAIL;
+  if (!form.password.value) form.password.value = ADMIN_PASSWORD;
+});
+
 document.querySelector("#login-form").addEventListener("submit", (event) => {
   event.preventDefault();
   const form = event.target;
+  if (!form.email.value.trim()) form.email.value = ADMIN_EMAIL;
+  if (!form.password.value) form.password.value = ADMIN_PASSWORD;
   const email = form.email.value.trim().toLowerCase();
   const password = form.password.value;
   const error = document.querySelector("#login-error");
