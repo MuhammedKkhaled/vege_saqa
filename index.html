@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>السنهاوي — جملة الموز</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Amiri:wght@700&family=Tajawal:wght@400;500;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div id="gate">
+    <header class="sign">
+      <h1 class="brand">السنهاوي</h1>
+      <p class="brand-sub">سوق جملة للخضار والفاكهة · البداية موز</p>
+    </header>
+    <main class="gate-main">
+      <form id="login-form" class="sheet">
+        <h2>دخول الدفتر</h2>
+        <label>البريد
+          <input name="email" type="email" autocomplete="username" required inputmode="email" placeholder="souq@gmail.com">
+        </label>
+        <label>كلمة السر
+          <input name="password" type="password" autocomplete="current-password" required>
+        </label>
+        <p id="login-error" class="flash error" hidden></p>
+        <button class="btn" type="submit">ادخل</button>
+        <p class="help">البريد <bdi dir="ltr">souq@gmail.com</bdi></p>
+        <p class="help">كلمة السر <bdi dir="ltr">password</bdi></p>
+      </form>
+    </main>
+  </div>
+  <div id="app" hidden>
+    <header class="sign">
+      <div class="sign-row">
+        <div>
+          <h1 class="brand">السنهاوي</h1>
+          <p class="brand-sub">سوق جملة للخضار والفاكهة · البداية موز</p>
+        </div>
+        <p id="status-line" class="status-line"></p>
+      </div>
+      <nav class="nav" aria-label="أقسام الدفتر">
+        <button type="button" data-nav="fridges">التلاجات</button>
+        <button type="button" data-nav="receive">استلام</button>
+        <button type="button" data-nav="sell">بيع</button>
+        <button type="button" data-nav="traders">التجار</button>
+        <button type="button" data-nav="expenses">المصاريف</button>
+        <button type="button" data-nav="match">المطابقة</button>
+        <button type="button" data-logout>خروج</button>
+      </nav>
+    </header>
+    <main id="screen"></main>
+  </div>
+  <script type="module" src="app.js"></script>
+</body>
+</html>
