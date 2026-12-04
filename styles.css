@@ -354,7 +354,17 @@ input[type="number"], input[type="date"] { direction: ltr; text-align: right; }
   gap: 10px;
 }
 
-.lot-list li { display: flex; justify-content: space-between; gap: 8px; }
+.lot-list li { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+
+.fridge-name, .rename {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: end;
+  margin: 0;
+}
+
+.btn.tiny { min-height: 32px; padding: 4px 10px; font-size: 14px; }
 
 .modal-back {
   position: fixed;
