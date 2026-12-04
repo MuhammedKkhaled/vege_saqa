@@ -1,13 +1,12 @@
 /**
- * السنهاوي — دفتر كمية وفلوس لجملة الموز.
+ * السنهاوي — دفتر موز بالجملة.
  *
- * Money is integer piasters (1 EGP = 100) so totals never use binary floats.
- * Trader names and balances are personal financial data. This prototype keeps
- * them in the browser only and collects no card numbers (nothing to pass to PCI).
- * It is not an Egyptian e-invoice or tax ledger. A production version needs
- * access control, backups, and a review of tax rules before real use.
- *
- * Stock is an append-only movement list. On-hand is always inbound minus outbound.
+ * الدبل وحدة الحمولة عند صاحب الدفتر، مش ميزان ثابت. التلاجة تسَع 2 دبل
+ * على الأكثر، والدبل الواحد يتوزن كل مرة بالكيلو.
+ * الوزن الصحيح بالكيلو. الفلوس بالقرش (1 جنيه = 100 قرش) من غير float.
+ * القايم عصا الموز: بيخرج من التلاجة مع الصافي، وبيتخصم من المخزون،
+ * ومش بيتحط على التاجر. الفرق ده يظهر في الفاتورة.
+ * بيانات التجار على الجهاز فقط، ومن غير أرقام كروت. ده مش إقرار ضريبي.
  */
 
 export const EXPENSE_KINDS = ["nolon", "stack", "tip"];
@@ -20,10 +19,12 @@ export const EXPENSE_LABELS = {
 
 const PAY_TYPES = ["cash", "credit", "installment"];
 
+export const FRIDGE_DOUBLE_TENTHS = 20;
+const THOUSANDTHS_PER_TENTH = 100;
+
 export function createState() {
   return {
-    version: 1,
-    settings: { cartonsPerJumbo: 400, shelvesForNew: 8 },
+    version: 2,
     nextFridgeNo: 1,
     fridges: [],
     receipts: [],
@@ -58,20 +59,15 @@ function integer(value, label) {
   return value;
 }
 
-export function fridgeCapacity(state) {
-  return state.settings.cartonsPerJumbo * 2;
+export function formatDoublesTenths(tenths) {
+  const whole = Math.floor(Math.abs(tenths) / 10);
+  const frac = Math.abs(tenths) % 10;
+  const body = frac ? `${whole}.${frac}` : String(whole);
+  return tenths < 0 ? `-${body}` : body;
 }
 
-export function shelfCapacityList(state, fridge) {
-  const total = fridgeCapacity(state);
-  const count = fridge.shelfCount;
-  const base = Math.floor(total / count);
-  let remainder = total % count;
-  return Array.from({ length: count }, () => {
-    const extra = remainder > 0 ? 1 : 0;
-    remainder -= extra;
-    return base + extra;
-  });
+export function formatThousandths(thousandths) {
+  return formatDoublesTenths(Math.round(thousandths / THOUSANDTHS_PER_TENTH));
 }
 
 export function addFridge(state, name) {
@@ -79,20 +75,10 @@ export function addFridge(state, name) {
   const fridge = {
     id: uid(),
     name: trimmed || `تلاجة ${state.nextFridgeNo}`,
-    shelfCount: state.settings.shelvesForNew,
   };
   state.nextFridgeNo += 1;
   state.fridges.push(fridge);
   return fridge;
-}
-
-export function updateSettings(state, input) {
-  const cartonsPerJumbo = integer(input.cartonsPerJumbo, "كراتين الجامبو");
-  const shelvesForNew = integer(input.shelvesForNew, "عدد الرفوف");
-  if (cartonsPerJumbo < 1 || cartonsPerJumbo > 100000) fail("كراتين الجامبو خارج المدى");
-  if (shelvesForNew < 1 || shelvesForNew > 20) fail("عدد الرفوف من ١ إلى ٢٠");
-  state.settings.cartonsPerJumbo = cartonsPerJumbo;
-  state.settings.shelvesForNew = shelvesForNew;
 }
 
 export function addTrader(state, input) {
@@ -106,51 +92,52 @@ export function addTrader(state, input) {
   return trader;
 }
 
-export function onHand(state, fridgeId, shelf) {
-  let total = 0;
+export function lotRemainingKg(state, receiptId, exceptSaleId = null) {
+  const receipt = state.receipts.find((item) => item.id === receiptId);
+  if (!receipt) return 0;
+  let out = 0;
   for (const movement of state.movements) {
-    if (movement.fridgeId !== fridgeId || movement.shelf !== shelf) continue;
-    total += movement.dir === "in" ? movement.cartons : -movement.cartons;
+    if (movement.dir !== "out" || movement.receiptId !== receiptId) continue;
+    if (exceptSaleId && movement.saleId === exceptSaleId) continue;
+    out += movement.kg;
   }
-  return total;
+  return receipt.kg - out;
 }
 
-export function fridgeOnHand(state, fridgeId) {
-  const fridge = state.fridges.find((item) => item.id === fridgeId);
-  if (!fridge) return 0;
+export function lotOccupiedThousandths(receipt, remainingKg) {
+  if (!receipt.kg || remainingKg <= 0 || !receipt.doublesTenths) return 0;
+  return Math.round((receipt.doublesTenths * THOUSANDTHS_PER_TENTH * remainingKg) / receipt.kg);
+}
+
+export function fridgeLoadThousandths(state, fridgeId, exceptSaleId = null) {
   let total = 0;
-  for (let shelf = 0; shelf < fridge.shelfCount; shelf += 1) total += onHand(state, fridgeId, shelf);
+  for (const receipt of state.receipts) {
+    if (receipt.fridgeId !== fridgeId) continue;
+    total += lotOccupiedThousandths(receipt, lotRemainingKg(state, receipt.id, exceptSaleId));
+  }
   return total;
 }
 
-function normalizeAllocations(state, rows, mode) {
-  if (!Array.isArray(rows) || rows.length === 0) fail("حدد الرفوف");
-  const seen = new Set();
-  const clean = [];
-  for (const row of rows) {
-    const cartons = integer(row.cartons, "كراتين الرف");
-    if (cartons === 0) continue;
-    if (cartons < 0) fail("كراتين الرف لا تكون بالسالب");
-    const fridge = state.fridges.find((item) => item.id === row.fridgeId);
-    if (!fridge) fail("التلاجة مش موجودة");
-    const shelf = integer(row.shelf, "رقم الرف");
-    if (shelf < 0 || shelf >= fridge.shelfCount) fail("رقم الرف خارج التلاجة");
-    const key = `${fridge.id}:${shelf}`;
-    if (seen.has(key)) fail("نفس الرف متكرر");
-    seen.add(key);
-    const current = onHand(state, fridge.id, shelf);
-    if (mode === "in") {
-      const capacity = shelfCapacityList(state, fridge)[shelf];
-      if (current + cartons > capacity) {
-        fail(`${fridge.name} رف ${shelf + 1} مش هيسع ${cartons} كرتونة`);
-      }
-    } else if (cartons > current) {
-      fail(`${fridge.name} رف ${shelf + 1} فيه ${current} كرتونة بس`);
-    }
-    clean.push({ fridgeId: fridge.id, shelf, cartons });
+export function fridgeRemainingKg(state, fridgeId) {
+  let total = 0;
+  for (const receipt of state.receipts) {
+    if (receipt.fridgeId === fridgeId) total += lotRemainingKg(state, receipt.id);
   }
-  if (clean.length === 0) fail("اكتب كمية على رف واحد على الأقل");
-  return clean;
+  return total;
+}
+
+export function fridgeLots(state, fridgeId) {
+  return state.receipts
+    .filter((receipt) => receipt.fridgeId === fridgeId)
+    .map((receipt) => {
+      const remainingKg = lotRemainingKg(state, receipt.id);
+      return {
+        ...receipt,
+        remainingKg,
+        remainingThousandths: lotOccupiedThousandths(receipt, remainingKg),
+      };
+    })
+    .filter((receipt) => receipt.remainingKg > 0);
 }
 
 function assertExpense(expense) {
@@ -164,43 +151,49 @@ function assertExpense(expense) {
 
 export function postReceipt(state, input) {
   if (!isIsoDate(input.date)) fail("تاريخ الاستلام غير صالح");
-  const supplier = (input.supplier ?? "").trim();
-  if (!supplier) fail("اكتب اسم المورد");
-  if (supplier.length > 80) fail("اسم المورد طويل");
+  const land = (input.land ?? "").trim();
+  if (!land) fail("اكتب الأرض أو الموزع");
+  if (land.length > 80) fail("اسم الأرض طويل");
   const driver = (input.driver ?? "").trim();
   if (driver.length > 80) fail("اسم السواق طويل");
-  const jumboCount = integer(input.jumboCount, "عدد العربيات");
-  if (jumboCount < 1 || jumboCount > 20) fail("عدد العربيات من ١ إلى ٢٠");
-  const cartons = integer(input.cartons, "كراتين العربية");
-  if (cartons < 1) fail("كراتين العربية لازم تكون أكتر من صفر");
-  const allocations = normalizeAllocations(state, input.allocations, "in");
-  const packed = allocations.reduce((sum, row) => sum + row.cartons, 0);
-  if (packed !== cartons) fail(`المرصوص ${packed} كرتونة والداخل ${cartons}. الاتنين لازم يبقوا رقم واحد`);
+  const fridge = state.fridges.find((item) => item.id === input.fridgeId);
+  if (!fridge) fail("اختَر التلاجة");
+  const doublesTenths = integer(input.doublesTenths, "عدد الدبل");
+  if (doublesTenths < 1 || doublesTenths > FRIDGE_DOUBLE_TENTHS) fail("الدبل من 0.1 إلى 2");
+  const kg = integer(input.kg, "الوزن");
+  if (kg < 1) fail("اكتب وزن الدبل");
+  const pricePerKgPiasters = integer(input.pricePerKgPiasters, "سعر الاستلام");
+  if (pricePerKgPiasters < 1) fail("سعر الكيلو لازم يكون أكتر من صفر");
   const note = (input.note ?? "").trim();
   if (note.length > 200) fail("الملاحظة طويلة");
+  const used = fridgeLoadThousandths(state, fridge.id);
+  const incoming = doublesTenths * THOUSANDTHS_PER_TENTH;
+  if (used + incoming > FRIDGE_DOUBLE_TENTHS * THOUSANDTHS_PER_TENTH) {
+    fail(`${fridge.name} مش هتسَع الدبل ده. أقصى حاجة 2 دبل`);
+  }
   const expenses = (input.expenses ?? []).map(assertExpense).filter(Boolean);
   const receiptId = uid();
-  state.receipts.push({
+  const receipt = {
     id: receiptId,
     date: input.date,
-    supplier,
+    land,
     driver,
-    jumboCount,
-    cartons,
+    fridgeId: fridge.id,
+    doublesTenths,
+    kg,
+    pricePerKgPiasters,
     note,
-    allocations,
+  };
+  state.receipts.push(receipt);
+  state.movements.push({
+    id: uid(),
+    dir: "in",
+    date: input.date,
+    fridgeId: fridge.id,
+    receiptId,
+    kg,
+    doublesTenths,
   });
-  for (const row of allocations) {
-    state.movements.push({
-      id: uid(),
-      dir: "in",
-      date: input.date,
-      fridgeId: row.fridgeId,
-      shelf: row.shelf,
-      cartons: row.cartons,
-      receiptId,
-    });
-  }
   for (const expense of expenses) {
     state.expenses.push({ id: uid(), receiptId, ...expense });
   }
@@ -209,10 +202,70 @@ export function postReceipt(state, input) {
 
 export function postExpense(state, input) {
   const receipt = state.receipts.find((item) => item.id === input.receiptId);
-  if (!receipt) fail("العربية مش موجودة");
+  if (!receipt) fail("الاستلام مش موجود");
   const expense = assertExpense(input);
   if (!expense) fail("اكتب المبلغ");
   state.expenses.push({ id: uid(), receiptId: receipt.id, ...expense });
+}
+
+function cleanLines(state, rows, exceptSaleId) {
+  if (!Array.isArray(rows) || rows.length === 0) fail("حدد التلاجة والأرض");
+  const seen = new Set();
+  const clean = [];
+  for (const row of rows) {
+    const netKg = integer(row.netKg, "الصافي");
+    const qayemKg = integer(row.qayemKg ?? 0, "القايم");
+    if (netKg === 0 && qayemKg === 0) continue;
+    if (netKg < 0 || qayemKg < 0) fail("الوزن لا يكون بالسالب");
+    if (netKg < 1) fail("الصافي لازم يكون كيلو على الأقل");
+    const receipt = state.receipts.find((item) => item.id === row.receiptId);
+    if (!receipt) fail("الدبل مش موجود");
+    if (seen.has(receipt.id)) fail("نفس الأرض متكررة في البيعة");
+    seen.add(receipt.id);
+    const available = lotRemainingKg(state, receipt.id, exceptSaleId);
+    if (netKg + qayemKg > available) {
+      fail(`اللي في ${receipt.land} أقل من الصافي والقايم`);
+    }
+    clean.push({ receiptId: receipt.id, netKg, qayemKg });
+  }
+  if (clean.length === 0) fail("اكتب وزن الصافي");
+  return clean;
+}
+
+function pushSaleMovements(state, sale) {
+  for (const line of sale.lines) {
+    const receipt = state.receipts.find((item) => item.id === line.receiptId);
+    state.movements.push({
+      id: uid(),
+      dir: "out",
+      date: sale.date,
+      fridgeId: receipt.fridgeId,
+      receiptId: receipt.id,
+      saleId: sale.id,
+      kg: line.netKg + line.qayemKg,
+      netKg: line.netKg,
+      qayemKg: line.qayemKg,
+    });
+  }
+}
+
+function readSaleMoney(input, netKg) {
+  const price = integer(input.pricePerKgPiasters, "سعر البيع");
+  if (price < 1) fail("سعر البيع لازم يكون أكتر من صفر");
+  const computed = netKg * price;
+  const total = input.totalPiasters == null ? computed : integer(input.totalPiasters, "فلوس التحصيلة");
+  if (total < 0) fail("فلوس التحصيلة لا تكون بالسالب");
+  return { price, total };
+}
+
+function readPayType(input) {
+  if (!PAY_TYPES.includes(input.payType)) fail("طريقة الدفع غير معروفة");
+  let installmentCount = null;
+  if (input.payType === "installment") {
+    installmentCount = integer(input.installmentCount, "عدد الأقساط");
+    if (installmentCount < 2 || installmentCount > 36) fail("عدد الأقساط من 2 إلى 36");
+  }
+  return { payType: input.payType, installmentCount };
 }
 
 export function traderBalance(state, traderId) {
@@ -233,50 +286,29 @@ export function postSale(state, input) {
   if (!isIsoDate(input.date)) fail("تاريخ البيع غير صالح");
   const trader = state.traders.find((item) => item.id === input.traderId);
   if (!trader) fail("اختَر التاجر");
-  if (!PAY_TYPES.includes(input.payType)) fail("طريقة الدفع غير معروفة");
-  const cartons = integer(input.cartons, "كراتين البيع");
-  if (cartons < 1) fail("كراتين البيع لازم تكون أكتر من صفر");
-  const price = integer(input.pricePerCartonPiasters, "سعر الكرتونة");
-  if (price < 1) fail("سعر الكرتونة لازم يكون أكتر من صفر");
-  const total = cartons * price;
-  const allocations = normalizeAllocations(state, input.allocations, "out");
-  const pulled = allocations.reduce((sum, row) => sum + row.cartons, 0);
-  if (pulled !== cartons) fail(`المسحوب ${pulled} كرتونة والمطلوب ${cartons}`);
-  let installmentCount = null;
-  if (input.payType === "installment") {
-    installmentCount = integer(input.installmentCount, "عدد الأقساط");
-    if (installmentCount < 2 || installmentCount > 36) fail("عدد الأقساط من ٢ إلى ٣٦");
-  }
+  const lines = cleanLines(state, input.lines, null);
+  const netKg = lines.reduce((sum, line) => sum + line.netKg, 0);
+  const money = readSaleMoney(input, netKg);
+  const pay = readPayType(input);
   const paidNow = integer(input.paidNowPiasters ?? 0, "المدفوع الآن");
   if (paidNow < 0) fail("المدفوع لا يكون بالسالب");
-  if (input.payType === "cash") {
+  if (pay.payType === "cash") {
     if (paidNow !== 0) fail("بيع الكاش يتسجل مدفوع بالكامل من غير دفعة منفصلة");
-  } else if (paidNow > traderBalance(state, trader.id) + total) {
+  } else if (paidNow > traderBalance(state, trader.id) + money.total) {
     fail("المدفوع أكبر من اللي هيبقى على التاجر");
   }
-  const saleId = uid();
-  state.sales.push({
-    id: saleId,
+  const sale = {
+    id: uid(),
     date: input.date,
     traderId: trader.id,
-    cartons,
-    pricePerCartonPiasters: price,
-    totalPiasters: total,
-    payType: input.payType,
-    installmentCount,
-    allocations,
-  });
-  for (const row of allocations) {
-    state.movements.push({
-      id: uid(),
-      dir: "out",
-      date: input.date,
-      fridgeId: row.fridgeId,
-      shelf: row.shelf,
-      cartons: row.cartons,
-      saleId,
-    });
-  }
+    payType: pay.payType,
+    installmentCount: pay.installmentCount,
+    pricePerKgPiasters: money.price,
+    totalPiasters: money.total,
+    lines,
+  };
+  state.sales.push(sale);
+  pushSaleMovements(state, sale);
   if (paidNow > 0) {
     state.payments.push({
       id: uid(),
@@ -286,7 +318,26 @@ export function postSale(state, input) {
       note: "دفعة مع البيع",
     });
   }
-  return saleId;
+  return sale.id;
+}
+
+export function updateSale(state, saleId, input) {
+  const sale = state.sales.find((item) => item.id === saleId);
+  if (!sale) fail("التحصيلة مش موجودة");
+  if (!isIsoDate(input.date)) fail("تاريخ البيع غير صالح");
+  const lines = cleanLines(state, input.lines, sale.id);
+  const netKg = lines.reduce((sum, line) => sum + line.netKg, 0);
+  const money = readSaleMoney(input, netKg);
+  const pay = readPayType(input);
+  sale.date = input.date;
+  sale.payType = pay.payType;
+  sale.installmentCount = pay.installmentCount;
+  sale.pricePerKgPiasters = money.price;
+  sale.totalPiasters = money.total;
+  sale.lines = lines;
+  state.movements = state.movements.filter((movement) => movement.saleId !== sale.id);
+  pushSaleMovements(state, sale);
+  return sale.id;
 }
 
 export function postPayment(state, input) {
@@ -300,6 +351,25 @@ export function postPayment(state, input) {
   const note = (input.note ?? "").trim();
   if (note.length > 120) fail("الملاحظة طويلة");
   state.payments.push({
+    id: uid(),
+    date: input.date,
+    traderId: trader.id,
+    amountPiasters: amount,
+    note,
+  });
+}
+
+export function postDiscount(state, input) {
+  const trader = state.traders.find((item) => item.id === input.traderId);
+  if (!trader) fail("التاجر مش موجود");
+  if (!isIsoDate(input.date)) fail("تاريخ الخصم غير صالح");
+  const amount = integer(input.amountPiasters, "مبلغ الخصم");
+  if (amount < 1) fail("اكتب مبلغ الخصم");
+  const balance = traderBalance(state, trader.id);
+  if (amount > balance) fail("الخصم أكبر من المتبقي على التاجر");
+  const note = (input.note ?? "").trim();
+  if (note.length > 120) fail("الملاحظة طويلة");
+  state.discounts.push({
     id: uid(),
     date: input.date,
     traderId: trader.id,
@@ -344,63 +414,33 @@ export function settleTrader(state, input) {
     });
   }
   const remaining = balance - payment - discount;
-  return {
-    payment,
-    discount,
-    remaining,
-    cleared: remaining === 0,
-  };
+  return { payment, discount, remaining, cleared: remaining === 0 };
 }
 
-export function postDiscount(state, input) {
-  const trader = state.traders.find((item) => item.id === input.traderId);
-  if (!trader) fail("التاجر مش موجود");
-  if (!isIsoDate(input.date)) fail("تاريخ الخصم غير صالح");
-  const amount = integer(input.amountPiasters, "مبلغ الخصم");
-  if (amount < 1) fail("اكتب مبلغ الخصم");
-  const balance = traderBalance(state, trader.id);
-  if (amount > balance) fail("الخصم أكبر من المتبقي على التاجر");
-  const note = (input.note ?? "").trim();
-  if (note.length > 120) fail("الملاحظة طويلة");
-  state.discounts.push({
-    id: uid(),
-    date: input.date,
-    traderId: trader.id,
-    amountPiasters: amount,
-    note,
-  });
-}
-
-export function integrity(state) {
+export function weightBooks(state) {
   let inbound = 0;
+  let net = 0;
+  let qayem = 0;
   let outbound = 0;
   for (const movement of state.movements) {
-    if (movement.dir === "in") inbound += movement.cartons;
-    else outbound += movement.cartons;
-  }
-  const onShelves = state.fridges.reduce((sum, fridge) => sum + fridgeOnHand(state, fridge.id), 0);
-  const receiptCartons = state.receipts.reduce((sum, receipt) => sum + receipt.cartons, 0);
-  const soldCartons = state.sales.reduce((sum, sale) => sum + sale.cartons, 0);
-  const problems = [];
-  if (inbound !== receiptCartons) problems.push("مجموع أذون الاستلام لا يساوي حركة الدخول");
-  if (outbound !== soldCartons) problems.push("مجموع فواتير البيع لا يساوي حركة الخروج");
-  if (inbound !== outbound + onShelves) problems.push("الداخل لا يساوي الخارج زائد الموجود على الرفوف");
-  if (onShelves !== inbound - outbound) problems.push("جمع الرفوف لا يساوي الحركة");
-  for (const fridge of state.fridges) {
-    const caps = shelfCapacityList(state, fridge);
-    for (let shelf = 0; shelf < fridge.shelfCount; shelf += 1) {
-      const qty = onHand(state, fridge.id, shelf);
-      if (qty < 0) problems.push(`${fridge.name} رف ${shelf + 1} بالسالب`);
-      if (qty > caps[shelf]) problems.push(`${fridge.name} رف ${shelf + 1} فوق السعة`);
+    if (movement.dir === "in") inbound += movement.kg;
+    else {
+      outbound += movement.kg;
+      net += movement.netKg;
+      qayem += movement.qayemKg;
     }
   }
-  return {
-    ok: problems.length === 0,
-    inbound,
-    outbound,
-    onShelves,
-    problems,
-  };
+  const onHand = state.fridges.reduce((sum, fridge) => sum + fridgeRemainingKg(state, fridge.id), 0);
+  const problems = [];
+  if (inbound !== state.receipts.reduce((sum, receipt) => sum + receipt.kg, 0)) {
+    problems.push("أذون الاستلام لا تساوي وزن الدخول");
+  }
+  if (net + qayem !== outbound) problems.push("الصافي والقايم لا يساويان الوزن الخارج");
+  if (inbound !== outbound + onHand) problems.push("الداخل لا يساوي الخارج زائد الموجود");
+  for (const receipt of state.receipts) {
+    if (lotRemainingKg(state, receipt.id) < 0) problems.push(`وزن ${receipt.land} بالسالب`);
+  }
+  return { ok: problems.length === 0, inbound, net, qayem, onHand, problems };
 }
 
 export function expenseDays(state) {
@@ -417,52 +457,75 @@ export function expenseDays(state) {
 }
 
 export function receiptExpenseDays(state, receiptId) {
-  const dates = new Set(
+  return [...new Set(
     state.expenses.filter((expense) => expense.receiptId === receiptId).map((expense) => expense.date),
-  );
-  return [...dates].sort();
+  )].sort();
 }
 
-export function traderStatement(state, traderId) {
-  const lines = [];
-  for (const sale of state.sales) {
-    if (sale.traderId !== traderId) continue;
-    lines.push({
-      date: sale.date,
+export function fridgeStory(state, fridgeId) {
+  const fridge = state.fridges.find((item) => item.id === fridgeId);
+  if (!fridge) return [];
+  const events = [];
+  for (const receipt of state.receipts) {
+    if (receipt.fridgeId !== fridgeId) continue;
+    events.push({
+      date: receipt.date,
       sort: 1,
-      label: sale.payType === "cash" ? "بيع كاش" : sale.payType === "installment" ? "بيع أقساط" : "بيع أجل",
-      debit: sale.totalPiasters,
-      credit: sale.payType === "cash" ? sale.totalPiasters : 0,
-      meta: sale,
+      kind: "in",
+      receiptId: receipt.id,
+      land: receipt.land,
+      kg: receipt.kg,
+      doublesTenths: receipt.doublesTenths,
+      pricePerKgPiasters: receipt.pricePerKgPiasters,
     });
   }
-  for (const payment of state.payments) {
-    if (payment.traderId !== traderId) continue;
-    lines.push({
-      date: payment.date,
-      sort: 2,
-      label: payment.note ? `دفعة — ${payment.note}` : "دفعة",
-      debit: 0,
-      credit: payment.amountPiasters,
-    });
+  for (const sale of state.sales) {
+    const trader = state.traders.find((item) => item.id === sale.traderId);
+    for (const line of sale.lines) {
+      const receipt = state.receipts.find((item) => item.id === line.receiptId);
+      if (!receipt || receipt.fridgeId !== fridgeId) continue;
+      events.push({
+        date: sale.date,
+        sort: 2,
+        kind: "out",
+        saleId: sale.id,
+        receiptId: receipt.id,
+        land: receipt.land,
+        traderName: trader ? trader.name : "",
+        netKg: line.netKg,
+        qayemKg: line.qayemKg,
+      });
+    }
   }
-  for (const discount of state.discounts) {
-    if (discount.traderId !== traderId) continue;
-    lines.push({
-      date: discount.date,
-      sort: 3,
-      label: discount.note ? `خصم — ${discount.note}` : "خصم",
-      debit: 0,
-      credit: discount.amountPiasters,
-    });
+  events.sort((a, b) => a.date.localeCompare(b.date) || a.sort - b.sort || a.receiptId.localeCompare(b.receiptId));
+  const remaining = new Map();
+  const days = [];
+  let day = null;
+  for (const event of events) {
+    if (!day || day.date !== event.date) {
+      day = { date: event.date, events: [], endKg: 0, endThousandths: 0, lands: [] };
+      days.push(day);
+    }
+    if (event.kind === "in") remaining.set(event.receiptId, event.kg);
+    else remaining.set(event.receiptId, (remaining.get(event.receiptId) ?? 0) - event.netKg - event.qayemKg);
+    day.events.push(event);
+    day.endKg = [...remaining.values()].reduce((sum, kg) => sum + kg, 0);
+    day.endThousandths = [...remaining.entries()].reduce((sum, [receiptId, kg]) => {
+      const receipt = state.receipts.find((item) => item.id === receiptId);
+      return sum + lotOccupiedThousandths(receipt, kg);
+    }, 0);
+    day.lands = [...remaining.entries()]
+      .filter(([, kg]) => kg > 0)
+      .map(([receiptId, kg]) => {
+        const receipt = state.receipts.find((item) => item.id === receiptId);
+        return {
+          land: receipt.land,
+          kg,
+          thousandths: lotOccupiedThousandths(receipt, kg),
+        };
+      });
   }
-  lines.sort((a, b) => a.date.localeCompare(b.date) || a.sort - b.sort);
-  let running = 0;
-  for (const line of lines) {
-    running += line.debit - line.credit;
-    line.running = running;
-  }
-  return lines;
+  return days;
 }
 
 export function demoState() {
@@ -473,99 +536,76 @@ export function demoState() {
   const anwar = addTrader(next, { name: "محل الأنوار", phone: "01000000001" });
   const baraka = addTrader(next, { name: "محل البركة", phone: "01000000002" });
   const nile = addTrader(next, { name: "محل النيل", phone: "01000000003" });
-  const hundred = (pounds) => pounds * 100;
-
-  postReceipt(next, {
+  const pounds = (value) => value * 100;
+  const duwek = postReceipt(next, {
     date: "2026-12-01",
-    supplier: "مزارع الساحل",
+    land: "الدويك",
     driver: "",
-    jumboCount: 1,
-    cartons: 400,
-    note: "",
-    allocations: [0, 1, 2, 3].map((shelf) => ({ fridgeId: first.id, shelf, cartons: 100 })),
+    fridgeId: first.id,
+    doublesTenths: 10,
+    kg: 3000,
+    pricePerKgPiasters: pounds(15),
     expenses: [
-      { kind: "nolon", date: "2026-12-01", amountPiasters: hundred(2500) },
-      { kind: "stack", date: "2026-12-01", amountPiasters: hundred(400) },
-      { kind: "tip", date: "2026-12-02", amountPiasters: hundred(100) },
+      { kind: "nolon", date: "2026-12-01", amountPiasters: pounds(2500) },
+      { kind: "stack", date: "2026-12-01", amountPiasters: pounds(400) },
+      { kind: "tip", date: "2026-12-02", amountPiasters: pounds(100) },
     ],
   });
-  postReceipt(next, {
+  const sahel = postReceipt(next, {
     date: "2026-12-02",
-    supplier: "مزارع الوادي",
+    land: "الساحل",
     driver: "",
-    jumboCount: 1,
-    cartons: 400,
-    note: "",
-    allocations: [4, 5, 6, 7].map((shelf) => ({ fridgeId: first.id, shelf, cartons: 100 })),
+    fridgeId: first.id,
+    doublesTenths: 5,
+    kg: 1800,
+    pricePerKgPiasters: pounds(14),
     expenses: [
-      { kind: "nolon", date: "2026-12-02", amountPiasters: hundred(2500) },
-      { kind: "stack", date: "2026-12-03", amountPiasters: hundred(400) },
-      { kind: "tip", date: "2026-12-03", amountPiasters: hundred(50) },
+      { kind: "nolon", date: "2026-12-02", amountPiasters: pounds(1800) },
+      { kind: "tip", date: "2026-12-03", amountPiasters: pounds(50) },
     ],
   });
   postReceipt(next, {
     date: "2026-12-03",
-    supplier: "مزارع الساحل",
+    land: "الوادي",
     driver: "",
-    jumboCount: 1,
-    cartons: 200,
-    note: "عربية مش قد الحمولة الكاملة المفترضة",
-    allocations: [0, 1].map((shelf) => ({ fridgeId: second.id, shelf, cartons: 100 })),
+    fridgeId: second.id,
+    doublesTenths: 10,
+    kg: 2600,
+    pricePerKgPiasters: pounds(16),
     expenses: [
-      { kind: "nolon", date: "2026-12-03", amountPiasters: hundred(1800) },
+      { kind: "nolon", date: "2026-12-03", amountPiasters: pounds(2000) },
     ],
   });
   postSale(next, {
     date: "2026-12-02",
     traderId: anwar.id,
-    cartons: 40,
-    pricePerCartonPiasters: hundred(150),
     payType: "cash",
+    pricePerKgPiasters: pounds(20),
     paidNowPiasters: 0,
-    allocations: [{ fridgeId: first.id, shelf: 0, cartons: 40 }],
+    lines: [{ receiptId: duwek, netKg: 40, qayemKg: 5 }],
   });
   postSale(next, {
     date: "2026-12-03",
     traderId: baraka.id,
-    cartons: 30,
-    pricePerCartonPiasters: hundred(150),
     payType: "credit",
-    paidNowPiasters: hundred(2000),
-    allocations: [{ fridgeId: first.id, shelf: 1, cartons: 30 }],
+    pricePerKgPiasters: pounds(20),
+    paidNowPiasters: pounds(1000),
+    lines: [{ receiptId: duwek, netKg: 100, qayemKg: 12 }],
   });
   postSale(next, {
     date: "2026-12-03",
     traderId: nile.id,
-    cartons: 20,
-    pricePerCartonPiasters: hundred(150),
     payType: "installment",
     installmentCount: 4,
+    pricePerKgPiasters: pounds(20),
     paidNowPiasters: 0,
-    allocations: [{ fridgeId: first.id, shelf: 2, cartons: 20 }],
+    lines: [{ receiptId: sahel, netKg: 80, qayemKg: 8 }],
   });
   postDiscount(next, {
     date: "2026-12-03",
     traderId: nile.id,
-    amountPiasters: hundred(50),
+    amountPiasters: pounds(50),
     note: "خصم تصفية",
   });
   return next;
-}
-
-export function planShelves(state, cartons, mode) {
-  const plan = [];
-  let left = cartons;
-  for (const fridge of state.fridges) {
-    const caps = shelfCapacityList(state, fridge);
-    for (let shelf = 0; shelf < fridge.shelfCount && left > 0; shelf += 1) {
-      const current = onHand(state, fridge.id, shelf);
-      const room = mode === "in" ? caps[shelf] - current : current;
-      const take = Math.min(Math.max(room, 0), left);
-      if (take > 0) {
-        plan.push({ fridgeId: fridge.id, shelf, cartons: take });
-        left -= take;
-      }
-    }
-  }
-  return { plan, left };
 }
