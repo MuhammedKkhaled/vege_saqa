@@ -14,7 +14,9 @@ import {
   fridgeRemainingKg,
   fridgeStory,
   landById,
+  landSizeText,
   lotBalance,
+  migrateState,
   lotOccupiedThousandths,
   lotRemainingKg,
   postDiscount,
@@ -38,7 +40,7 @@ const STORAGE_KEY = "sanhawi-v3";
 const SESSION_KEY = "sanhawi-session";
 const ADMIN_EMAIL = "souq@gmail.com";
 const ADMIN_PASSWORD = "password";
-const PAY_LABELS = { cash: "كاش", credit: "أجل", installment: "أقساط" };
+const PAY_LABELS = { cash: "كاش", credit: "أجل" };
 
 let state = createState();
 let view = "fridges";
@@ -153,8 +155,11 @@ function load() {
   }
   try {
     const parsed = JSON.parse(raw);
-    if (!parsed || parsed.version !== 3 || !Array.isArray(parsed.fridges) || !Array.isArray(parsed.lands)) throw new Error("bad");
-    state = parsed;
+    if (!parsed || !Array.isArray(parsed.fridges) || !Array.isArray(parsed.lands)) throw new Error("bad");
+    const migrated = parsed.version === 3;
+    state = migrateState(parsed);
+    if (!state || state.version !== 4) throw new Error("bad");
+    if (migrated) save();
   } catch {
     state = demoState();
     save();
@@ -224,7 +229,6 @@ function renderFridges() {
     const rows = lots.map((lot) => `<li>
       <span>${esc(lotCaption(lot.landId))}</span>
       <span>${esc(doublesText(lot.remainingThousandths))} دبل · ${esc(weightText(lot.remainingKg))}</span>
-      <button type="button" class="btn secondary tiny" data-transfer="${lot.id}">ترحيل</button>
     </li>`).join("");
     return `<article class="fridge">
       <header>
@@ -304,7 +308,7 @@ function renderHistory() {
       if (event.kind === "shift-in") {
         return `<li><span>ترحيل من ${esc(event.otherName)} · ${esc(event.land)} · ${esc(formatThousandths(event.doublesThousandths))} دبل</span><span>${esc(weightText(event.kg))}</span></li>`;
       }
-      return `<li><span>خارج ل${esc(event.traderName)} · ${esc(event.land)} · صافي ${esc(weightText(event.netKg))} · قايم ${esc(weightText(event.qayemKg))}</span><span>فرق ${esc(weightText(event.qayemKg))}</span></li>`;
+      return `<li><span>خارج ل${esc(event.traderName)} · ${esc(event.land)} · قايم ${esc(weightText(event.qayemKg))} · صافي ${esc(weightText(event.netKg))}</span><span>فرق ${esc(weightText(event.qayemKg - event.netKg))}</span></li>`;
     }).join("");
     const lands = day.lands.map((land) => `${esc(land.land)} ${esc(doublesText(land.thousandths))} دبل، ${esc(weightText(land.kg))}`).join(" · ");
     return `<article class="day-chit">
@@ -316,7 +320,7 @@ function renderHistory() {
   return `${renderFlash()}
     <p><button type="button" class="btn secondary" data-nav="fridges">رجوع للتلاجات</button></p>
     <h2>تاريخ ${esc(fridge.name)}</h2>
-    <p class="lead">كل يوم: اللي دخل، واللي خرج صافي وقايم، وبعدين التلاجة فضل فيها إيه.</p>
+    <p class="lead">كل يوم: اللي دخل، واللي خرج قايم من التلاجة، وفرق العصاية عن الصافي.</p>
     <div class="days">${cards || "<p>لسه مفيش حركة في التلاجة دي.</p>"}</div>`;
 }
 
@@ -376,27 +380,25 @@ function renderSell() {
       <h3>${esc(fridge?.name || "")} · ${esc(lotCaption(receipt.landId))}</h3>
       <p class="help">باقي ${esc(weightText(left))} · ${esc(doublesText(lotOccupiedThousandths(state, receipt.id)))} دبل من الأرض دي</p>
       <div class="grid-2">
-        <label>صافي كيلو<input data-net data-receipt="${receipt.id}" inputmode="numeric" placeholder="0"></label>
-        <label>قايم كيلو<input data-qayem data-receipt="${receipt.id}" inputmode="numeric" placeholder="0"></label>
+        <label>قايم كيلو<input data-qayem data-receipt="${receipt.id}" inputmode="numeric" placeholder="الخارج من التلاجة"></label>
+        <label>صافي كيلو<input data-net data-receipt="${receipt.id}" inputmode="numeric" placeholder="من غير العصاية"></label>
       </div>
     </section>`;
   }).join("");
   return `${renderFlash()}
     <h2>بيع</h2>
-    <p class="lead">التاجر بياخد صافي. القايم بيخرج من التلاجة ومش بيتضاف على حسابه، وبيتكتب فرق في الفاتورة.</p>
+    <p class="lead">القايم هو اللي خارج من التلاجة. الصافي من غير العصاية. الفرق بينهم يظهر هنا ومش بيتخصم تاني. الكاش مدفوع، والأجل هو اللي عليه.</p>
     <form id="sell-form">
       <div class="grid-3">
         <label>التاريخ<input name="date" type="date" required value="${todayIso()}"></label>
-        <label>التاجر<select name="traderId" required><option value="">اختَر</option>${traders}</select></label>
-        <label>تاجر جديد<input name="newTrader" maxlength="80" placeholder="لو مش في القائمة"></label>
+        <label>البياع<select name="traderId" required><option value="">اختَر</option>${traders}</select></label>
+        <label>بياع جديد<input name="newTrader" maxlength="80" placeholder="لو مش في القائمة"></label>
         <label>الدفع<select name="payType">
           <option value="cash">كاش</option>
           <option value="credit">أجل</option>
-          <option value="installment">أقساط</option>
         </select></label>
-        <label>عدد الأقساط<input name="installmentCount" type="number" min="2" max="36" step="1" value="4"></label>
         <label>سعر البيع للكيلو<input name="price" inputmode="decimal" required placeholder="0"></label>
-        <label>دفعة مع البيع<input name="paidNow" inputmode="decimal" placeholder="للأجل والأقساط"></label>
+        <label>دفعة مع البيع<input name="paidNow" inputmode="decimal" placeholder="للأجل"></label>
       </div>
       ${lots || "<p>مفيش موز في التلاجات.</p>"}
       <p id="sell-meter" class="meter"></p>
@@ -424,20 +426,20 @@ function renderTraders() {
   const owing = state.traders.filter((trader) => traderBalance(state, trader.id) > 0).length;
   return `${renderFlash()}
     <div class="wall-summary">
-      <h2>فهرس التجار</h2>
-      <p class="help">${num(owing)} تاجر عليهم فلوس من ${num(state.traders.length)}</p>
+      <h2>فهرس البياعين</h2>
+      <p class="help">${num(owing)} بياع عليهم فلوس من ${num(state.traders.length)}</p>
     </div>
-    <label>دور على تاجر<input id="trader-search" placeholder="اسم المحل"></label>
+    <label>دور على بياع<input id="trader-search" placeholder="اسم المحل"></label>
     <table class="ledger">
-      <thead><tr><th>التاجر</th><th>الحالة</th><th>المتبقي</th><th>التليفون</th><th>التصفية</th></tr></thead>
-      <tbody>${rows || `<tr><td colspan="5">لسه مفيش تجار.</td></tr>`}</tbody>
+      <thead><tr><th>البياع</th><th>الحالة</th><th>المتبقي</th><th>التليفون</th><th>التصفية</th></tr></thead>
+      <tbody>${rows || `<tr><td colspan="5">لسه مفيش بياعين.</td></tr>`}</tbody>
     </table>
-    <p id="search-empty" class="help" hidden>مفيش تاجر بالاسم ده.</p>
+    <p id="search-empty" class="help" hidden>مفيش بياع بالاسم ده.</p>
     ${renderSettlePanel()}
     <form id="trader-form" class="settings row">
-      <label>اسم التاجر<input name="name" required maxlength="80"></label>
+      <label>اسم البياع<input name="name" required maxlength="80"></label>
       <label>التليفون<input name="phone" maxlength="30"></label>
-      <button class="btn" type="submit">سجّل تاجر</button>
+      <button class="btn" type="submit">سجّل بياع</button>
     </form>`;
 }
 
@@ -491,30 +493,184 @@ function saleQayem(sale) {
   return sale.lines.reduce((sum, line) => sum + line.qayemKg, 0);
 }
 
+function saleLands(sale) {
+  const names = sale.lines.map((line) => {
+    const receipt = state.receipts.find((item) => item.id === line.receiptId);
+    return receipt ? lotCaption(receipt.landId) : "";
+  }).filter(Boolean);
+  return [...new Set(names)].join("، ");
+}
+
+function debtEvents(traderId) {
+  const events = [
+    ...state.sales
+      .filter((sale) => sale.traderId === traderId && sale.payType !== "cash")
+      .map((sale) => ({ date: sale.date, sort: 1, label: "تحصيلة", owed: sale.totalPiasters, paid: 0 })),
+    ...state.payments
+      .filter((item) => item.traderId === traderId)
+      .map((item) => ({ date: item.date, sort: 3, label: item.note ? `دفعة · ${item.note}` : "دفعة", owed: 0, paid: item.amountPiasters })),
+    ...state.discounts
+      .filter((item) => item.traderId === traderId)
+      .map((item) => ({ date: item.date, sort: 2, label: item.note ? `خصم · ${item.note}` : "خصم", owed: 0, paid: item.amountPiasters })),
+  ].sort((a, b) => a.date.localeCompare(b.date) || a.sort - b.sort);
+  let running = 0;
+  return events.map((event) => {
+    running += event.owed - event.paid;
+    return { ...event, running };
+  });
+}
+
+function debtRows(traderId) {
+  return debtEvents(traderId).map((event) => `<tr>
+      <td>${esc(formatDate(event.date))}</td>
+      <td>${esc(event.label)}</td>
+      <td>${event.owed ? egp(event.owed) : "—"}</td>
+      <td>${event.paid ? egp(event.paid) : "—"}</td>
+      <td>${event.running === 0 ? "—" : egp(event.running)}</td>
+    </tr>`).join("");
+}
+
+function whatsAppButton(trader) {
+  return `<button type="button" class="btn secondary" data-whatsapp="${trader.id}">واتساب</button>`;
+}
+
+function statementSheets(trader) {
+  const taken = state.sales.filter((sale) => sale.traderId === trader.id).map((sale) => {
+    const qayem = saleQayem(sale);
+    const net = saleNet(sale);
+    return [formatDate(sale.date), saleLands(sale), weightText(qayem), weightText(net), weightText(qayem - net), egp(sale.pricePerKgPiasters), egp(sale.totalPiasters)];
+  });
+  const owed = debtEvents(trader.id).map((event) => [
+    formatDate(event.date),
+    event.label,
+    event.owed ? egp(event.owed) : "—",
+    event.paid ? egp(event.paid) : "—",
+    event.running === 0 ? "—" : egp(event.running),
+  ]);
+  return {
+    taken: taken.length ? taken : [["لسه مفيش تحصيلة", "", "", "", "", "", ""]],
+    owed: owed.length ? owed : [["مفيش عليه فلوس", "", "", "", ""]],
+  };
+}
+
+async function statementBlob(trader) {
+  await document.fonts.load("700 28px Tajawal");
+  await document.fonts.load("400 20px Tajawal");
+  const balance = traderBalance(state, trader.id);
+  const sheets = statementSheets(trader);
+  const takenHeads = ["اليوم", "الأرض", "القايم", "الصافي", "الفرق", "سعر الكيلو", "الفلوس"];
+  const owedHeads = ["اليوم", "الحركة", "عليه", "منه", "المتبقي"];
+  const widths = [250, 150, 150, 150, 130, 180, 170];
+  const owedWidths = [250, 430, 170, 160, 170];
+  const tableWidth = widths.reduce((sum, width) => sum + width, 0);
+  const rowHeight = 46;
+  const pad = 28;
+  const rows = 3 + sheets.taken.length + 2 + sheets.owed.length;
+  const height = pad * 2 + 78 + rows * rowHeight + 24;
+  const scale = 2;
+  const canvas = document.createElement("canvas");
+  canvas.width = (tableWidth + pad * 2) * scale;
+  canvas.height = height * scale;
+  const ctx = canvas.getContext("2d");
+  ctx.scale(scale, scale);
+  ctx.fillStyle = "#fbfcfc";
+  ctx.fillRect(0, 0, tableWidth + pad * 2, height);
+  ctx.direction = "rtl";
+  ctx.textAlign = "right";
+  ctx.textBaseline = "middle";
+  ctx.fillStyle = "#1a2421";
+  ctx.font = "700 28px Tajawal";
+  ctx.fillText(`كشف ${trader.name}`, tableWidth + pad - 8, pad + 18);
+  ctx.font = "400 20px Tajawal";
+  const phone = (trader.phone || "").trim();
+  ctx.fillText(phone ? `رقم المحل ${phone}` : "من غير رقم", tableWidth + pad - 8, pad + 50);
+  ctx.fillText(balance === 0 ? "خالص، مفيش متبقي" : `المتبقي ${egp(balance)}`, tableWidth + pad - 8, pad + 76);
+
+  const paintTable = (title, heads, body, columnWidths, top) => {
+    ctx.font = "700 22px Tajawal";
+    ctx.fillStyle = "#1a2421";
+    ctx.fillText(title, tableWidth + pad - 8, top + 16);
+    let y = top + 34;
+    const paintRow = (cells, header, alt) => {
+      let x = pad + tableWidth;
+      cells.forEach((value, index) => {
+        const width = columnWidths[index];
+        x -= width;
+        ctx.fillStyle = header ? "#14372a" : alt ? "#e7f1f3" : "#ffffff";
+        ctx.fillRect(x, y, width, rowHeight);
+        ctx.strokeStyle = "#8aa3ad";
+        ctx.strokeRect(x, y, width, rowHeight);
+        ctx.fillStyle = header ? "#f4f7f4" : "#1a2421";
+        ctx.font = header ? "700 18px Tajawal" : "400 18px Tajawal";
+        ctx.fillText(String(value ?? ""), x + width - 10, y + rowHeight / 2, width - 20);
+      });
+      y += rowHeight;
+    };
+    paintRow(heads, true, false);
+    body.forEach((row, index) => paintRow(row, false, index % 2 === 1));
+    return y + 8;
+  };
+
+  let y = pad + 96;
+  y = paintTable("اللي خده", takenHeads, sheets.taken, widths, y);
+  paintTable("اللي عليه", owedHeads, sheets.owed, owedWidths, y);
+  const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/png"));
+  if (!blob) throw exposed("صورة الحساب ما اتعملتش");
+  return blob;
+}
+
+async function shareStatementImage(trader) {
+  const blob = await statementBlob(trader);
+  const file = new File([blob], `كشف-${trader.name}.png`, { type: "image/png" });
+  const payload = { files: [file], title: `كشف ${trader.name}`, text: `كشف ${trader.name}` };
+  if (navigator.canShare && navigator.canShare(payload)) {
+    try {
+      await navigator.share(payload);
+      return;
+    } catch (error) {
+      if (error?.name === "AbortError") return;
+    }
+  }
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = file.name;
+  document.body.append(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1500);
+  setFlash("ok", "صورة الجدول اتحفظت. ارفقها في واتساب على رقم المحل.");
+  render();
+}
+
 function renderTrader(id) {
   const trader = state.traders.find((item) => item.id === id);
-  if (!trader) return `<p>التاجر مش موجود.</p>`;
+  if (!trader) return `<p>البياع مش موجود.</p>`;
   const balance = traderBalance(state, trader.id);
   const sales = state.sales.filter((sale) => sale.traderId === trader.id);
-  const rows = sales.map((sale) => `<tr>
-    <td>${esc(formatDate(sale.date))}</td>
-    <td>${esc(weightText(saleNet(sale)))}</td>
-    <td>${esc(weightText(saleQayem(sale)))}</td>
-    <td>${egp(sale.pricePerKgPiasters)}</td>
-    <td>${egp(sale.totalPiasters)}</td>
-    <td><button type="button" class="btn secondary" data-edit-sale="${sale.id}">تعديل</button></td>
-  </tr>`).join("");
-  const moneyRows = [
-    ...state.payments.filter((item) => item.traderId === trader.id).map((item) => ({ ...item, kind: "دفعة" })),
-    ...state.discounts.filter((item) => item.traderId === trader.id).map((item) => ({ ...item, kind: "خصم" })),
-  ].sort((a, b) => a.date.localeCompare(b.date)).map((item) => `<tr>
-    <td>${esc(formatDate(item.date))}</td>
-    <td>${item.kind}${item.note ? ` · ${esc(item.note)}` : ""}</td>
-    <td>${egp(item.amountPiasters)}</td>
-  </tr>`).join("");
+  const rows = sales.map((sale) => {
+    const qayem = saleQayem(sale);
+    const net = saleNet(sale);
+    return `<tr>
+      <td>${esc(formatDate(sale.date))}</td>
+      <td>${esc(saleLands(sale))}</td>
+      <td>${esc(weightText(qayem))}</td>
+      <td>${esc(weightText(net))}</td>
+      <td>${esc(weightText(qayem - net))}</td>
+      <td>${egp(sale.pricePerKgPiasters)}</td>
+      <td>${egp(sale.totalPiasters)}</td>
+      <td class="no-print"><button type="button" class="btn secondary" data-edit-sale="${sale.id}">تعديل</button></td>
+    </tr>`;
+  }).join("");
+  const owed = debtRows(trader.id);
   const headline = balance > 0 ? "متبقي عليه" : balance < 0 ? "له رصيد" : "خالص، مفيش متبقي";
   return `${renderFlash()}
-    <p><button type="button" class="btn secondary" data-nav="traders">رجوع للفهرس</button></p>
+    <p class="no-print"><button type="button" class="btn secondary" data-nav="traders">رجوع للفهرس</button></p>
+    <div class="statement-actions no-print">
+      <button type="button" class="btn" data-print>اطبع أو PDF</button>
+      ${whatsAppButton(trader)}
+    </div>
+    <p class="help no-print">واتساب يبعت صورة الجدولين. من الموبايل اختَر واتساب في المشاركة، ومن الكمبيوتر الصورة بتتنزل وتترفق في الشات.</p>
     <div class="balance-hero">
       <div>
         <h2>${esc(trader.name)}</h2>
@@ -522,16 +678,23 @@ function renderTrader(id) {
       </div>
       <strong class="${balance > 0 ? "owe" : "clear"}">${balance === 0 ? "خالص" : egp(balance)}</strong>
     </div>
-    <table class="ledger">
-      <thead><tr><th>اليوم</th><th>الصافي</th><th>فرق القايم</th><th>سعر الكيلو</th><th>الفلوس</th><th></th></tr></thead>
-      <tbody>${rows || `<tr><td colspan="6">لسه مفيش تحصيلة.</td></tr>`}</tbody>
-    </table>
-    <h3>الدفع والخصم</h3>
-    <table class="ledger">
-      <thead><tr><th>اليوم</th><th>النوع</th><th>المبلغ</th></tr></thead>
-      <tbody>${moneyRows || `<tr><td colspan="3">لسه مفيش دفعة.</td></tr>`}</tbody>
-    </table>
-    <form id="payment-form" class="sheet" data-trader="${trader.id}">
+    <h3>اللي خده</h3>
+    <p class="help">القايم خارج من التلاجة. الصافي من غير العصاية. الفرق = القايم − الصافي، ومش بيتخصم تاني. الفلوس على الصافي.</p>
+    <div class="table-frame">
+      <table class="ledger boxed">
+        <thead><tr><th>اليوم</th><th>الأرض</th><th>القايم</th><th>الصافي</th><th>الفرق</th><th>سعر الكيلو</th><th>الفلوس</th><th class="no-print">تعديل</th></tr></thead>
+        <tbody>${rows || `<tr><td colspan="8">لسه مفيش تحصيلة.</td></tr>`}</tbody>
+      </table>
+    </div>
+    <h3>اللي عليه</h3>
+    <p class="help">الكاش مش هنا لأنه مدفوع. الأجل بيزيد اللي عليه، والدفعة والخصم بينقصوه.</p>
+    <div class="table-frame">
+      <table class="ledger boxed">
+        <thead><tr><th>اليوم</th><th>الحركة</th><th>عليه</th><th>منه</th><th>المتبقي</th></tr></thead>
+        <tbody>${owed || `<tr><td colspan="5">مفيش عليه فلوس.</td></tr>`}</tbody>
+      </table>
+    </div>
+    <form id="payment-form" class="sheet no-print" data-trader="${trader.id}">
       <h3>دفعة</h3>
       <div class="row">
         <label>التاريخ<input name="date" type="date" required value="${todayIso()}"></label>
@@ -540,7 +703,7 @@ function renderTrader(id) {
         <button class="btn" type="submit" ${balance <= 0 ? "disabled" : ""}>سجّل الدفعة</button>
       </div>
     </form>
-    <form id="discount-form" class="sheet" data-trader="${trader.id}">
+    <form id="discount-form" class="sheet no-print" data-trader="${trader.id}">
       <h3>خصم</h3>
       <div class="row">
         <label>التاريخ<input name="date" type="date" required value="${todayIso()}"></label>
@@ -563,8 +726,8 @@ function renderEditModal() {
     return `<div class="grid-2">
       <p class="help">${esc(fridge?.name || "")} · ${esc(lotCaption(receipt?.landId))} · متاح ${esc(weightText(available))} غير البيعة دي</p>
       <span></span>
-      <label>صافي كيلو<input data-net data-receipt="${line.receiptId}" inputmode="numeric" value="${line.netKg}"></label>
       <label>قايم كيلو<input data-qayem data-receipt="${line.receiptId}" inputmode="numeric" value="${line.qayemKg}"></label>
+      <label>صافي كيلو<input data-net data-receipt="${line.receiptId}" inputmode="numeric" value="${line.netKg}"></label>
     </div>`;
   }).join("");
   return `<div class="modal-back">
@@ -578,15 +741,13 @@ function renderEditModal() {
         <label>التاريخ<input name="date" type="date" required value="${sale.date}"></label>
         <label>الدفع<select name="payType">
           <option value="cash" ${sale.payType === "cash" ? "selected" : ""}>كاش</option>
-          <option value="credit" ${sale.payType === "credit" ? "selected" : ""}>أجل</option>
-          <option value="installment" ${sale.payType === "installment" ? "selected" : ""}>أقساط</option>
+          <option value="credit" ${sale.payType === "credit" || sale.payType === "installment" ? "selected" : ""}>أجل</option>
         </select></label>
         <label>سعر الكيلو<input name="price" inputmode="decimal" value="${piastersToInput(sale.pricePerKgPiasters)}"></label>
-        <label>عدد الأقساط<input name="installmentCount" type="number" min="2" max="36" value="${sale.installmentCount || 4}"></label>
       </div>
       ${lines}
       <label>فلوس التحصيلة<input name="total" inputmode="decimal" value="${piastersToInput(sale.totalPiasters)}"></label>
-      <p class="help">تغيير الوزن يرجع الفرق للتلاجة أو يخصمه منها، وتغيير الفلوس يعدّل اللي على التاجر.</p>
+      <p class="help">القايم هو الخارج من التلاجة. الصافي من غير العصاية. الفرق = القايم − الصافي، ومش بيتخصم تاني. الفلوس على الصافي، وعلى البياع لو الأجل.</p>
       <button class="btn" type="submit">احفظ التعديل</button>
     </form>
   </div>`;
@@ -650,25 +811,26 @@ function renderWeight() {
     return `<tr>
       <td>${esc(fridge.name)}</td>
       <td>${esc(weightText(inbound))}</td>
-      <td>${esc(weightText(net))}</td>
       <td>${esc(weightText(qayem))}</td>
+      <td>${esc(weightText(net))}</td>
+      <td>${esc(weightText(qayem - net))}</td>
       <td>${esc(weightText(shifted))}</td>
       <td>${esc(weightText(fridgeRemainingKg(state, fridge.id)))}</td>
     </tr>`;
   }).join("");
   return `${renderFlash()}
     <h2>الوزن</h2>
-    <p class="lead">الصافي اللي اتباع مش بيساوي اللي داخل. القايم عصا الموز، بيخرج من التلاجة ومش بيتحط على التاجر.</p>
+    <p class="lead">القايم هو اللي خارج من التلاجة. الصافي من غير العصاية. الفرق = القايم − الصافي، ومش بيتخصم مرة تانية.</p>
     <div class="check">
       <div><span>داخل</span><strong>${esc(weightText(books.inbound))}</strong></div>
-      <div><span>صافي مباع</span><strong>${esc(weightText(books.net))}</strong></div>
-      <div><span>قايم طلع</span><strong>${esc(weightText(books.qayem))}</strong></div>
+      <div><span>قايم خارج</span><strong>${esc(weightText(books.qayem))}</strong></div>
+      <div><span>الفرق</span><strong>${esc(weightText(books.difference))}</strong></div>
       <div><span>موجود</span><strong>${esc(weightText(books.onHand))}</strong></div>
     </div>
-    <p class="match ${books.ok ? "clear" : "owe"}">${books.ok ? "داخل = صافي + قايم + موجود" : "في فرق في الدفتر"}</p>
+    <p class="match ${books.ok ? "clear" : "owe"}">${books.ok ? "داخل = القايم الخارج + الموجود" : "في فرق في الدفتر"}</p>
     ${books.problems.length ? `<ul class="problems">${books.problems.map((problem) => `<li>${esc(problem)}</li>`).join("")}</ul>` : ""}
     <table class="ledger">
-      <thead><tr><th>التلاجة</th><th>دخل</th><th>صافي</th><th>قايم</th><th>مترحّل</th><th>متبقي</th></tr></thead>
+      <thead><tr><th>التلاجة</th><th>دخل</th><th>قايم</th><th>صافي</th><th>الفرق</th><th>مترحّل</th><th>متبقي</th></tr></thead>
       <tbody>${rows}</tbody>
     </table>
     ${resetControl()}`;
@@ -693,13 +855,13 @@ function renderSuppliers() {
       if (editLandId === land.id) {
         return `<li><form id="land-rename-form" class="rename" data-land="${land.id}">
           <input name="name" maxlength="80" required value="${esc(land.name)}" aria-label="اسم الأرض">
-          <input name="size" maxlength="40" value="${esc(land.size)}" aria-label="حجم الأرض" placeholder="حجم الأرض">
+          <input name="size" maxlength="40" value="${esc(landSizeText(land.size))}" aria-label="كام فدان" placeholder="مثلاً 5">
           <button class="btn tiny" type="submit">احفظ</button>
           <button type="button" class="btn secondary tiny" data-close-land>إلغاء</button>
         </form></li>`;
       }
       return `<li>
-        <span>${esc(land.name)}${land.size ? ` · ${esc(land.size)}` : ""}</span>
+        <span>${esc(land.name)}${land.size ? ` · ${esc(landSizeText(land.size))}` : ""}</span>
         <button type="button" class="btn secondary tiny" data-edit-land="${land.id}">تعديل</button>
       </li>`;
     }).join("");
@@ -708,7 +870,7 @@ function renderSuppliers() {
       <ul class="plain-list lot-list">${rows || "<li><span>لسه مفيش أرض</span></li>"}</ul>
       <form class="land-form row" data-supplier="${supplier.id}">
         <label>أرض جديدة<input name="name" maxlength="80" required></label>
-        <label>حجمها<input name="size" maxlength="40" placeholder="مثلاً 5 فدان"></label>
+        <label>كام فدان<input name="size" maxlength="40" placeholder="مثلاً 5"></label>
         <button class="btn secondary" type="submit">ضيف أرض</button>
       </form>
     </article>`;
@@ -723,7 +885,7 @@ function renderSuppliers() {
         <label>اسم المورد<input name="name" maxlength="80" required></label>
         <label>التليفون<input name="phone" maxlength="30"></label>
         <label>اسم الأرض<input name="land" maxlength="80" required></label>
-        <label>حجم الأرض<input name="size" maxlength="40" placeholder="مثلاً 5 فدان"></label>
+        <label>كام فدان<input name="size" maxlength="40" placeholder="مثلاً 5"></label>
       </div>
       <p><button class="btn" type="submit">سجّل المورد</button></p>
     </form>`;
@@ -905,10 +1067,18 @@ function updateSellMeter() {
   }
   const net = lines.reduce((sum, line) => sum + line.netKg, 0);
   const qayem = lines.reduce((sum, line) => sum + line.qayemKg, 0);
-  meter.className = `meter ${net > 0 ? "good" : "bad"}`;
-  meter.textContent = net > 0
-    ? `صافي ${weightText(net)}. قايم ${weightText(qayem)}. الفرق ${weightText(qayem)}. هيخرج من التلاجة ${weightText(net + qayem)}. على التاجر ${egp(net * price)}.`
-    : "اكتب الصافي بالكيلو.";
+  if (qayem < 1) {
+    meter.className = "meter bad";
+    meter.textContent = "اكتب القايم، ده اللي خارج من التلاجة.";
+    return;
+  }
+  if (net > qayem || net < 1) {
+    meter.className = "meter bad";
+    meter.textContent = "الصافي من غير العصاية، ولازم يكون أقل من القايم أو قدّه.";
+    return;
+  }
+  meter.className = "meter good";
+  meter.textContent = `القايم ${weightText(qayem)} خارج من التلاجة. الصافي ${weightText(net)}. الفرق ${weightText(qayem - net)}. على البياع ${egp(net * price)}.`;
 }
 
 function expenseFromForm(form) {
@@ -964,7 +1134,6 @@ function onSellSubmit(form) {
       date: form.date.value,
       traderId: trader,
       payType: form.payType.value,
-      installmentCount: form.payType.value === "installment" ? Number(form.installmentCount.value) : null,
       pricePerKgPiasters: price,
       paidNowPiasters: form.payType.value === "cash" ? 0 : paid,
       lines,
@@ -974,7 +1143,7 @@ function onSellSubmit(form) {
     throw error;
   }
   save();
-  setFlash("ok", "البيع اتسجل. القايم خرج من التلاجة ومش على التاجر.");
+  setFlash("ok", "البيع اتسجل. القايم خرج من التلاجة، والفرق عصاية ومش اتخصم تاني.");
   view = "match";
 }
 
@@ -991,6 +1160,20 @@ function render() {
 }
 
 document.addEventListener("click", (event) => {
+  if (event.target.closest("[data-print]")) {
+    window.print();
+    return;
+  }
+  const whatsApp = event.target.closest("[data-whatsapp]");
+  if (whatsApp) {
+    const trader = state.traders.find((item) => item.id === whatsApp.dataset.whatsapp);
+    if (!trader) return;
+    shareStatementImage(trader).catch((error) => {
+      if (error?.name === "AbortError") return;
+      catchForm(error);
+    });
+    return;
+  }
   const nav = event.target.closest("[data-nav]");
   if (nav && event.target.closest("nav, #screen")) {
     view = nav.dataset.nav;
@@ -1239,7 +1422,7 @@ document.addEventListener("submit", (event) => {
     if (form.id === "trader-form") {
       addTrader(state, { name: form.name.value, phone: form.phone.value });
       save();
-      setFlash("ok", "التاجر اتسجل.");
+      setFlash("ok", "البياع اتسجل.");
       render();
       return;
     }
@@ -1248,18 +1431,16 @@ document.addEventListener("submit", (event) => {
       const total = poundsToPiasters(form.total.value);
       const lines = readSaleLines(form);
       if (price == null || total == null || !lines) throw exposed("السعر أو الوزن أو الفلوس مش مفهومين");
-      const installments = Number(form.installmentCount.value);
       updateSale(state, form.dataset.sale, {
         date: form.date.value,
-        payType: form.payType.value,
-        installmentCount: form.payType.value === "installment" ? installments : null,
+        payType: form.payType.value === "installment" ? "credit" : form.payType.value,
         pricePerKgPiasters: price,
         totalPiasters: total,
         lines,
       });
       save();
       editSaleId = null;
-      setFlash("ok", "التحصيلة اتعدلت على التاجر والتلاجة.");
+      setFlash("ok", "التحصيلة اتعدلت على البياع والتلاجة.");
       render();
       return;
     }

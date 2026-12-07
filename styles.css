@@ -316,7 +316,30 @@ input[type="number"], input[type="date"] { direction: ltr; text-align: right; }
 
 .day-chit li { display: flex; justify-content: space-between; gap: 8px; }
 
+.table-frame {
+  overflow-x: auto;
+  margin: 0 0 8px;
+  border: 3px solid var(--sign);
+  background: #fff;
+}
+
 .ledger { width: 100%; border-collapse: collapse; }
+
+.ledger.boxed { min-width: 680px; }
+
+.ledger.boxed th,
+.ledger.boxed td {
+  border: 1px solid var(--steel-line);
+  background: #fff;
+}
+
+.ledger.boxed th {
+  background: var(--sign);
+  color: #f4f7f4;
+  font-weight: 700;
+}
+
+.ledger.boxed tbody tr:nth-child(even) td { background: var(--steel); }
 
 .ledger th { text-align: right; font-weight: 500; color: var(--muted); }
 
@@ -333,6 +356,12 @@ input[type="number"], input[type="date"] { direction: ltr; text-align: right; }
 
 .owe { color: var(--danger); font-weight: 700; }
 .clear { color: var(--ok); font-weight: 700; }
+
+.statement-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 12px; }
+
+a.btn { display: inline-flex; align-items: center; text-decoration: none; }
+
+.btn:disabled { opacity: 0.45; cursor: not-allowed; }
 
 .balance-hero {
   display: flex;
@@ -429,4 +458,18 @@ input[type="number"], input[type="date"] { direction: ltr; text-align: right; }
 
 @media (prefers-reduced-motion: reduce) {
   .bananas { transition: none; }
+}
+
+@media print {
+  body { background: #fff; }
+  .sign, .no-print, .modal-back { display: none !important; }
+  #app { display: block !important; }
+  #screen { width: auto; margin: 12px; }
+  .table-frame { overflow: visible; border-color: #000; }
+  .ledger.boxed { min-width: 0; }
+  .ledger.boxed th {
+    background: #eee;
+    color: #000;
+    print-color-adjust: exact;
+  }
 }

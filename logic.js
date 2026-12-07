@@ -4,9 +4,10 @@
  * الدبل وحدة الحمولة عند صاحب الدفتر، مش ميزان ثابت. التلاجة تسَع 2 دبل
  * على الأكثر، والدبل الواحد يتوزن كل مرة بالكيلو.
  * الوزن الصحيح بالكيلو. الفلوس بالقرش (1 جنيه = 100 قرش) من غير float.
- * القايم عصا الموز: بيخرج من التلاجة مع الصافي، وبيتخصم من المخزون،
- * ومش بيتحط على التاجر. الفرق ده يظهر في الفاتورة.
- * بيانات التجار والموردين، ومنها التليفون، على الجهاز فقط ومن غير أرقام كروت. ده مش إقرار ضريبي.
+ * القايم هو إجمالي الكيلو الخارج من التلاجة. الصافي هو نفس الكمية من غير العصاية.
+ * الفرق = القايم − الصافي، وبيظهر في الفاتورة، ومش بيتخصم مرة تانية.
+ * فلوس البياع على الصافي. الكاش مدفوع، والأجل دين.
+ * بيانات البياعين والموردين، ومنها التليفون، على الجهاز فقط ومن غير أرقام كروت. ده مش إقرار ضريبي.
  */
 
 export const EXPENSE_KINDS = ["nolon", "stack", "tip"];
@@ -17,14 +18,14 @@ export const EXPENSE_LABELS = {
   tip: "إكرامية السواق",
 };
 
-const PAY_TYPES = ["cash", "credit", "installment"];
+const PAY_TYPES = ["cash", "credit"];
 
 export const FRIDGE_DOUBLE_TENTHS = 20;
 const THOUSANDTHS_PER_TENTH = 100;
 
 export function createState() {
   return {
-    version: 3,
+    version: 4,
     nextFridgeNo: 1,
     fridges: [],
     suppliers: [],
@@ -37,6 +38,23 @@ export function createState() {
     payments: [],
     discounts: [],
   };
+}
+
+export function migrateState(state) {
+  if (!state || state.version === 4) return state;
+  if (state.version !== 3) return null;
+  for (const sale of state.sales || []) {
+    if (sale.payType === "installment") sale.payType = "credit";
+    sale.installmentCount = null;
+    for (const line of sale.lines || []) {
+      line.qayemKg = line.netKg + (line.qayemKg || 0);
+    }
+  }
+  for (const movement of state.movements || []) {
+    if (movement.dir === "out") movement.qayemKg = movement.kg;
+  }
+  state.version = 4;
+  return state;
 }
 
 export function uid() {
@@ -136,11 +154,17 @@ export function updateLand(state, landId, input) {
   return land;
 }
 
+export function landSizeText(size) {
+  const text = String(size ?? "").trim();
+  if (!text || text.includes("فدان")) return text;
+  return `${text} فدان`;
+}
+
 function cleanLand(input) {
   const name = (input.name ?? "").trim();
   if (!name) fail("اكتب اسم الأرض");
   if (name.length > 80) fail("اسم الأرض طويل");
-  const size = (input.size ?? "").trim();
+  const size = landSizeText(input.size);
   if (size.length > 40) fail("حجم الأرض طويل");
   return { name, size };
 }
@@ -159,8 +183,8 @@ export function landTitle(state, landId) {
 
 export function addTrader(state, input) {
   const name = (input.name ?? "").trim();
-  if (!name) fail("اكتب اسم التاجر");
-  if (name.length > 80) fail("اسم التاجر طويل");
+  if (!name) fail("اكتب اسم البياع");
+  if (name.length > 80) fail("اسم البياع طويل");
   const phone = (input.phone ?? "").trim();
   if (phone.length > 30) fail("رقم التليفون طويل");
   const trader = { id: uid(), name, phone };
@@ -381,14 +405,16 @@ function cleanLines(state, rows, exceptSaleId) {
     const qayemKg = integer(row.qayemKg ?? 0, "القايم");
     if (netKg === 0 && qayemKg === 0) continue;
     if (netKg < 0 || qayemKg < 0) fail("الوزن لا يكون بالسالب");
+    if (qayemKg < 1) fail("القايم لازم يكون كيلو على الأقل");
     if (netKg < 1) fail("الصافي لازم يكون كيلو على الأقل");
+    if (netKg > qayemKg) fail("الصافي أكبر من القايم");
     const receipt = state.receipts.find((item) => item.id === row.receiptId);
     if (!receipt) fail("الدبل مش موجود");
     if (seen.has(receipt.id)) fail("نفس الأرض متكررة في البيعة");
     seen.add(receipt.id);
     const available = lotRemainingKg(state, receipt.id, exceptSaleId);
-    if (netKg + qayemKg > available) {
-      fail(`اللي في ${landTitle(state, receipt.landId)} أقل من الصافي والقايم`);
+    if (qayemKg > available) {
+      fail(`اللي في ${landTitle(state, receipt.landId)} أقل من القايم`);
     }
     clean.push({ receiptId: receipt.id, netKg, qayemKg });
   }
@@ -406,7 +432,7 @@ function pushSaleMovements(state, sale) {
       fridgeId: receipt.fridgeId,
       receiptId: receipt.id,
       saleId: sale.id,
-      kg: line.netKg + line.qayemKg,
+      kg: line.qayemKg,
       netKg: line.netKg,
       qayemKg: line.qayemKg,
     });
@@ -423,13 +449,8 @@ function readSaleMoney(input, netKg) {
 }
 
 function readPayType(input) {
-  if (!PAY_TYPES.includes(input.payType)) fail("طريقة الدفع غير معروفة");
-  let installmentCount = null;
-  if (input.payType === "installment") {
-    installmentCount = integer(input.installmentCount, "عدد الأقساط");
-    if (installmentCount < 2 || installmentCount > 36) fail("عدد الأقساط من 2 إلى 36");
-  }
-  return { payType: input.payType, installmentCount };
+  if (!PAY_TYPES.includes(input.payType)) fail("الدفع كاش أو أجل");
+  return { payType: input.payType, installmentCount: null };
 }
 
 export function traderBalance(state, traderId) {
@@ -449,7 +470,7 @@ export function traderBalance(state, traderId) {
 export function postSale(state, input) {
   if (!isIsoDate(input.date)) fail("تاريخ البيع غير صالح");
   const trader = state.traders.find((item) => item.id === input.traderId);
-  if (!trader) fail("اختَر التاجر");
+  if (!trader) fail("اختَر البياع");
   const lines = cleanLines(state, input.lines, null);
   const netKg = lines.reduce((sum, line) => sum + line.netKg, 0);
   const money = readSaleMoney(input, netKg);
@@ -459,7 +480,7 @@ export function postSale(state, input) {
   if (pay.payType === "cash") {
     if (paidNow !== 0) fail("بيع الكاش يتسجل مدفوع بالكامل من غير دفعة منفصلة");
   } else if (paidNow > traderBalance(state, trader.id) + money.total) {
-    fail("المدفوع أكبر من اللي هيبقى على التاجر");
+    fail("المدفوع أكبر من اللي هيبقى على البياع");
   }
   const sale = {
     id: uid(),
@@ -506,12 +527,12 @@ export function updateSale(state, saleId, input) {
 
 export function postPayment(state, input) {
   const trader = state.traders.find((item) => item.id === input.traderId);
-  if (!trader) fail("التاجر مش موجود");
+  if (!trader) fail("البياع مش موجود");
   if (!isIsoDate(input.date)) fail("تاريخ الدفعة غير صالح");
   const amount = integer(input.amountPiasters, "مبلغ الدفعة");
   if (amount < 1) fail("اكتب مبلغ الدفعة");
   const balance = traderBalance(state, trader.id);
-  if (amount > balance) fail("الدفعة أكبر من المتبقي على التاجر");
+  if (amount > balance) fail("الدفعة أكبر من المتبقي على البياع");
   const note = (input.note ?? "").trim();
   if (note.length > 120) fail("الملاحظة طويلة");
   state.payments.push({
@@ -525,12 +546,12 @@ export function postPayment(state, input) {
 
 export function postDiscount(state, input) {
   const trader = state.traders.find((item) => item.id === input.traderId);
-  if (!trader) fail("التاجر مش موجود");
+  if (!trader) fail("البياع مش موجود");
   if (!isIsoDate(input.date)) fail("تاريخ الخصم غير صالح");
   const amount = integer(input.amountPiasters, "مبلغ الخصم");
   if (amount < 1) fail("اكتب مبلغ الخصم");
   const balance = traderBalance(state, trader.id);
-  if (amount > balance) fail("الخصم أكبر من المتبقي على التاجر");
+  if (amount > balance) fail("الخصم أكبر من المتبقي على البياع");
   const note = (input.note ?? "").trim();
   if (note.length > 120) fail("الملاحظة طويلة");
   state.discounts.push({
@@ -544,18 +565,18 @@ export function postDiscount(state, input) {
 
 export function settleTrader(state, input) {
   const trader = state.traders.find((item) => item.id === input.traderId);
-  if (!trader) fail("التاجر مش موجود");
+  if (!trader) fail("البياع مش موجود");
   if (!isIsoDate(input.date)) fail("تاريخ التصفية غير صالح");
   const balance = traderBalance(state, trader.id);
-  if (balance <= 0) fail("التاجر مش عليه فلوس");
+  if (balance <= 0) fail("البياع مش عليه فلوس");
   const discount = integer(input.discountPiasters ?? 0, "مبلغ الخصم");
   if (discount < 0) fail("الخصم لا يكون بالسالب");
-  if (discount > balance) fail("الخصم أكبر من المتبقي على التاجر");
+  if (discount > balance) fail("الخصم أكبر من المتبقي على البياع");
   const payment = input.payAll
     ? balance - discount
     : integer(input.paymentPiasters ?? 0, "مبلغ الدفعة");
   if (!input.payAll && payment < 0) fail("الدفعة لا تكون بالسالب");
-  if (payment + discount > balance) fail("الدفعة والخصم أكبر من المتبقي على التاجر");
+  if (payment + discount > balance) fail("الدفعة والخصم أكبر من المتبقي على البياع");
   if (payment === 0 && discount === 0) fail("اكتب الدفعة أو الخصم");
   const note = (input.note ?? "").trim();
   if (note.length > 120) fail("الملاحظة طويلة");
@@ -600,12 +621,13 @@ export function weightBooks(state) {
   const problems = [];
   const receiptKg = state.receipts.reduce((sum, receipt) => sum + receipt.kg, 0);
   if (inbound !== receiptKg - shifted) problems.push("أذون الاستلام لا تساوي وزن الدخول");
-  if (net + qayem !== outbound) problems.push("الصافي والقايم لا يساويان الوزن الخارج");
+  if (qayem !== outbound) problems.push("القايم لا يساوي الوزن الخارج من التلاجة");
+  if (net > qayem) problems.push("الصافي أكبر من القايم");
   if (inbound !== outbound + onHand) problems.push("الداخل لا يساوي الخارج زائد الموجود");
   for (const receipt of state.receipts) {
     if (lotRemainingKg(state, receipt.id) < 0) problems.push(`وزن ${landTitle(state, receipt.landId)} بالسالب`);
   }
-  return { ok: problems.length === 0, inbound, net, qayem, onHand, problems };
+  return { ok: problems.length === 0, inbound, net, qayem, difference: qayem - net, onHand, problems };
 }
 
 export function expenseDays(state) {
@@ -767,7 +789,7 @@ export function demoState() {
     payType: "cash",
     pricePerKgPiasters: pounds(20),
     paidNowPiasters: 0,
-    lines: [{ receiptId: duwek, netKg: 40, qayemKg: 5 }],
+    lines: [{ receiptId: duwek, netKg: 40, qayemKg: 45 }],
   });
   postSale(next, {
     date: "2026-12-03",
@@ -775,16 +797,15 @@ export function demoState() {
     payType: "credit",
     pricePerKgPiasters: pounds(20),
     paidNowPiasters: pounds(1000),
-    lines: [{ receiptId: duwek, netKg: 100, qayemKg: 12 }],
+    lines: [{ receiptId: duwek, netKg: 100, qayemKg: 112 }],
   });
   postSale(next, {
     date: "2026-12-03",
     traderId: nile.id,
-    payType: "installment",
-    installmentCount: 4,
+    payType: "credit",
     pricePerKgPiasters: pounds(20),
     paidNowPiasters: 0,
-    lines: [{ receiptId: sahel, netKg: 80, qayemKg: 8 }],
+    lines: [{ receiptId: sahel, netKg: 80, qayemKg: 88 }],
   });
   postDiscount(next, {
     date: "2026-12-03",
