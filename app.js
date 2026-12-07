@@ -771,26 +771,35 @@ function renderEditModal() {
   </div>`;
 }
 
+function expenseDabls(date) {
+  const labels = state.expenses.filter((expense) => expense.date === date).map((expense) => {
+    const receipt = state.receipts.find((item) => item.id === expense.receiptId);
+    return receipt ? dablLabel(receipt) : "";
+  }).filter(Boolean);
+  return [...new Set(labels)].join("، ");
+}
+
 function renderExpenses() {
   const days = expenseDays(state);
   const dayCards = days.map((day) => `<article class="day-chit">
     <h3>${esc(formatDate(day.date))}</h3>
     <ul>
+      <li><span>الدبل</span><span>${esc(expenseDabls(day.date))}</span></li>
       <li><span>النولون</span><span>${day.nolon ? egp(day.nolon) : "—"}</span></li>
       <li><span>الرص</span><span>${day.stack ? egp(day.stack) : "—"}</span></li>
       <li><span>إكرامية السواق</span><span>${day.tip ? egp(day.tip) : "—"}</span></li>
       <li><span>جملة اليوم</span><strong>${egp(day.total)}</strong></li>
     </ul>
   </article>`).join("");
-  const trucks = state.receipts.map((receipt) => {
+  const trucks = [...state.receipts].sort((a, b) => (a.dablNo || 0) - (b.dablNo || 0)).map((receipt) => {
     const fridge = state.fridges.find((item) => item.id === receipt.fridgeId);
     const dates = receiptExpenseDays(state, receipt.id);
     const lines = state.expenses.filter((expense) => expense.receiptId === receipt.id).map((expense) =>
-      `<li><span>${EXPENSE_LABELS[expense.kind]} · ${esc(formatDate(expense.date))}</span><span>${egp(expense.amountPiasters)}</span></li>`,
+      `<li><span>${esc(dablLabel(receipt))} · ${EXPENSE_LABELS[expense.kind]} · ${esc(formatDate(expense.date))}</span><span>${egp(expense.amountPiasters)}</span></li>`,
     ).join("");
     return `<article class="truck-block">
-      <h3>${esc(lotCaption(receipt.landId))} · ${esc(formatDate(receipt.date))} · ${esc(fridge?.name || "")}</h3>
-      <p class="help">${esc(formatThousandths(receipt.doublesTenths * 100))} دبل · ${esc(weightText(receipt.kg))} · المصروف في ${num(dates.length)} ${dates.length === 1 ? "يوم" : "أيام"}</p>
+      <h3>${esc(dablLabel(receipt))} · ${esc(lotCaption(receipt.landId))} · ${esc(formatDate(receipt.date))} · ${esc(fridge?.name || "")}</h3>
+      <p class="help">حمولة ${esc(formatThousandths(receipt.doublesTenths * 100))} دبل · ${esc(weightText(receipt.kg))} · المصروف في ${num(dates.length)} ${dates.length === 1 ? "يوم" : "أيام"}</p>
       <ul class="plain-list">${lines || "<li>لسه مفيش مصروف</li>"}</ul>
       <form class="late-expense row" data-receipt="${receipt.id}">
         <label>نوع<select name="kind">
