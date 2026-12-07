@@ -156,10 +156,10 @@ function load() {
   try {
     const parsed = JSON.parse(raw);
     if (!parsed || !Array.isArray(parsed.fridges) || !Array.isArray(parsed.lands)) throw new Error("bad");
-    const migrated = parsed.version === 3;
+    const previous = parsed.version;
     state = migrateState(parsed);
-    if (!state || state.version !== 4) throw new Error("bad");
-    if (migrated) save();
+    if (!state || state.version !== 6) throw new Error("bad");
+    if (previous !== 6) save();
   } catch {
     state = demoState();
     save();
@@ -185,6 +185,11 @@ function renderStatus() {
   line.innerHTML = books.ok
     ? `في التلاجات <strong>${esc(weightText(books.onHand))}</strong>، حوالي ${esc(doublesText(load))} دبل.`
     : `في فرق في الوزن. <strong>راجع الوزن</strong>`;
+}
+
+function dablLabel(receipt) {
+  const no = Number.isInteger(receipt) ? receipt : receipt?.dablNo;
+  return Number.isInteger(no) && no > 0 ? `دبل ${num(no)}` : "دبل";
 }
 
 function lotCaption(landId) {
@@ -227,7 +232,7 @@ function renderFridges() {
     const load = fridgeLoadThousandths(state, fridge.id);
     const fill = Math.min(100, Math.round((load / (FRIDGE_DOUBLE_TENTHS * 100)) * 100));
     const rows = lots.map((lot) => `<li>
-      <span>${esc(lotCaption(lot.landId))}</span>
+      <span>${esc(dablLabel(lot))} · ${esc(lotCaption(lot.landId))}</span>
       <span>${esc(doublesText(lot.remainingThousandths))} دبل · ${esc(weightText(lot.remainingKg))}</span>
     </li>`).join("");
     return `<article class="fridge">
@@ -246,7 +251,7 @@ function renderFridges() {
   return `${renderFlash()}
     <div class="wall-summary">
       <h2>التلاجات</h2>
-      <p class="help">كل تلاجة تاخد 2 دبل على الأكثر. الدبل حمولة العربية، ووزنه بيتكتب كل مرة.</p>
+      <p class="help">كل تلاجة تاخد 2 دبل على الأكثر. الدبل الجديد ياخد الرقم اللي بعده، ويتحط في التلاجة بالرقم ده.</p>
     </div>
     <div class="wall">${cards || "<p>لسه مفيش تلاجات.</p>"}</div>
     <form id="fridge-form" class="settings row">
@@ -300,17 +305,17 @@ function renderHistory() {
   const cards = days.map((day) => {
     const events = day.events.map((event) => {
       if (event.kind === "in") {
-        return `<li><span>داخل من ${esc(event.land)} · ${esc(formatThousandths(event.doublesThousandths))} دبل</span><span>${esc(weightText(event.kg))}</span></li>`;
+        return `<li><span>داخل ${esc(dablLabel(event.dablNo))} من ${esc(event.land)} · ${esc(formatThousandths(event.doublesThousandths))} دبل</span><span>${esc(weightText(event.kg))}</span></li>`;
       }
       if (event.kind === "shift-out") {
-        return `<li><span>ترحيل إلى ${esc(event.otherName)} · ${esc(event.land)} · ${esc(formatThousandths(event.doublesThousandths))} دبل</span><span>${esc(weightText(event.kg))}</span></li>`;
+        return `<li><span>ترحيل ${esc(dablLabel(event.dablNo))} إلى ${esc(event.otherName)} · ${esc(event.land)} · ${esc(formatThousandths(event.doublesThousandths))} دبل</span><span>${esc(weightText(event.kg))}</span></li>`;
       }
       if (event.kind === "shift-in") {
-        return `<li><span>ترحيل من ${esc(event.otherName)} · ${esc(event.land)} · ${esc(formatThousandths(event.doublesThousandths))} دبل</span><span>${esc(weightText(event.kg))}</span></li>`;
+        return `<li><span>ترحيل ${esc(dablLabel(event.dablNo))} من ${esc(event.otherName)} · ${esc(event.land)} · ${esc(formatThousandths(event.doublesThousandths))} دبل</span><span>${esc(weightText(event.kg))}</span></li>`;
       }
-      return `<li><span>خارج ل${esc(event.traderName)} · ${esc(event.land)} · قايم ${esc(weightText(event.qayemKg))} · صافي ${esc(weightText(event.netKg))}</span><span>فرق ${esc(weightText(event.qayemKg - event.netKg))}</span></li>`;
+      return `<li><span>خارج من ${esc(dablLabel(event.dablNo))} ل${esc(event.traderName)} · ${esc(event.land)} · قايم ${esc(weightText(event.qayemKg))} · صافي ${esc(weightText(event.netKg))}</span><span>فرق ${esc(weightText(event.qayemKg - event.netKg))}</span></li>`;
     }).join("");
-    const lands = day.lands.map((land) => `${esc(land.land)} ${esc(doublesText(land.thousandths))} دبل، ${esc(weightText(land.kg))}`).join(" · ");
+    const lands = day.lands.map((land) => `${esc(dablLabel(land.dablNo))} ${esc(land.land)} ${esc(doublesText(land.thousandths))} دبل، ${esc(weightText(land.kg))}`).join(" · ");
     return `<article class="day-chit">
       <h3>${esc(formatDate(day.date))}</h3>
       <ul>${events}</ul>
@@ -372,12 +377,16 @@ function expenseInputs(kind) {
 
 function renderSell() {
   const traders = state.traders.map((trader) => `<option value="${trader.id}">${esc(trader.name)}</option>`).join("");
-  const lots = state.receipts.map((receipt) => {
+  const lots = [...state.receipts].sort((a, b) => {
+    const fridgeA = state.fridges.findIndex((fridge) => fridge.id === a.fridgeId);
+    const fridgeB = state.fridges.findIndex((fridge) => fridge.id === b.fridgeId);
+    return fridgeA - fridgeB || (a.dablNo || 0) - (b.dablNo || 0);
+  }).map((receipt) => {
     const left = lotRemainingKg(state, receipt.id);
     if (left <= 0) return "";
     const fridge = state.fridges.find((item) => item.id === receipt.fridgeId);
     return `<section class="sheet">
-      <h3>${esc(fridge?.name || "")} · ${esc(lotCaption(receipt.landId))}</h3>
+      <h3>${esc(dablLabel(receipt))} · ${esc(fridge?.name || "")} · ${esc(lotCaption(receipt.landId))}</h3>
       <p class="help">باقي ${esc(weightText(left))} · ${esc(doublesText(lotOccupiedThousandths(state, receipt.id)))} دبل من الأرض دي</p>
       <div class="grid-2">
         <label>قايم كيلو<input data-qayem data-receipt="${receipt.id}" inputmode="numeric" placeholder="الخارج من التلاجة"></label>
@@ -501,6 +510,14 @@ function saleLands(sale) {
   return [...new Set(names)].join("، ");
 }
 
+function saleDabls(sale) {
+  const labels = sale.lines.map((line) => {
+    const receipt = state.receipts.find((item) => item.id === line.receiptId);
+    return receipt ? dablLabel(receipt) : "";
+  }).filter(Boolean);
+  return [...new Set(labels)].join("، ");
+}
+
 function debtEvents(traderId) {
   const events = [
     ...state.sales
@@ -538,7 +555,7 @@ function statementSheets(trader) {
   const taken = state.sales.filter((sale) => sale.traderId === trader.id).map((sale) => {
     const qayem = saleQayem(sale);
     const net = saleNet(sale);
-    return [formatDate(sale.date), saleLands(sale), weightText(qayem), weightText(net), weightText(qayem - net), egp(sale.pricePerKgPiasters), egp(sale.totalPiasters)];
+    return [formatDate(sale.date), saleDabls(sale), saleLands(sale), weightText(qayem), weightText(net), weightText(qayem - net), egp(sale.pricePerKgPiasters), egp(sale.totalPiasters)];
   });
   const owed = debtEvents(trader.id).map((event) => [
     formatDate(event.date),
@@ -548,7 +565,7 @@ function statementSheets(trader) {
     event.running === 0 ? "—" : egp(event.running),
   ]);
   return {
-    taken: taken.length ? taken : [["لسه مفيش تحصيلة", "", "", "", "", "", ""]],
+    taken: taken.length ? taken : [["لسه مفيش تحصيلة", "", "", "", "", "", "", ""]],
     owed: owed.length ? owed : [["مفيش عليه فلوس", "", "", "", ""]],
   };
 }
@@ -558,10 +575,10 @@ async function statementBlob(trader) {
   await document.fonts.load("400 20px Tajawal");
   const balance = traderBalance(state, trader.id);
   const sheets = statementSheets(trader);
-  const takenHeads = ["اليوم", "الأرض", "القايم", "الصافي", "الفرق", "سعر الكيلو", "الفلوس"];
+  const takenHeads = ["اليوم", "الدبل", "الأرض", "القايم", "الصافي", "الفرق", "سعر الكيلو", "الفلوس"];
   const owedHeads = ["اليوم", "الحركة", "عليه", "منه", "المتبقي"];
-  const widths = [250, 150, 150, 150, 130, 180, 170];
-  const owedWidths = [250, 430, 170, 160, 170];
+  const widths = [220, 120, 160, 140, 140, 120, 160, 170];
+  const owedWidths = [220, 500, 170, 170, 170];
   const tableWidth = widths.reduce((sum, width) => sum + width, 0);
   const rowHeight = 46;
   const pad = 28;
@@ -653,6 +670,7 @@ function renderTrader(id) {
     const net = saleNet(sale);
     return `<tr>
       <td>${esc(formatDate(sale.date))}</td>
+      <td>${esc(saleDabls(sale))}</td>
       <td>${esc(saleLands(sale))}</td>
       <td>${esc(weightText(qayem))}</td>
       <td>${esc(weightText(net))}</td>
@@ -682,8 +700,8 @@ function renderTrader(id) {
     <p class="help">القايم خارج من التلاجة. الصافي من غير العصاية. الفرق = القايم − الصافي، ومش بيتخصم تاني. الفلوس على الصافي.</p>
     <div class="table-frame">
       <table class="ledger boxed">
-        <thead><tr><th>اليوم</th><th>الأرض</th><th>القايم</th><th>الصافي</th><th>الفرق</th><th>سعر الكيلو</th><th>الفلوس</th><th class="no-print">تعديل</th></tr></thead>
-        <tbody>${rows || `<tr><td colspan="8">لسه مفيش تحصيلة.</td></tr>`}</tbody>
+        <thead><tr><th>اليوم</th><th>الدبل</th><th>الأرض</th><th>القايم</th><th>الصافي</th><th>الفرق</th><th>سعر الكيلو</th><th>الفلوس</th><th class="no-print">تعديل</th></tr></thead>
+        <tbody>${rows || `<tr><td colspan="9">لسه مفيش تحصيلة.</td></tr>`}</tbody>
       </table>
     </div>
     <h3>اللي عليه</h3>
@@ -724,7 +742,7 @@ function renderEditModal() {
     const fridge = state.fridges.find((item) => item.id === receipt?.fridgeId);
     const available = lotRemainingKg(state, line.receiptId, sale.id);
     return `<div class="grid-2">
-      <p class="help">${esc(fridge?.name || "")} · ${esc(lotCaption(receipt?.landId))} · متاح ${esc(weightText(available))} غير البيعة دي</p>
+      <p class="help">${esc(dablLabel(receipt))} · ${esc(fridge?.name || "")} · ${esc(lotCaption(receipt?.landId))} · متاح ${esc(weightText(available))} غير البيعة دي</p>
       <span></span>
       <label>قايم كيلو<input data-qayem data-receipt="${line.receiptId}" inputmode="numeric" value="${line.qayemKg}"></label>
       <label>صافي كيلو<input data-net data-receipt="${line.receiptId}" inputmode="numeric" value="${line.netKg}"></label>
@@ -1098,8 +1116,8 @@ function onReceiveSubmit(form) {
   const price = poundsToPiasters(form.price.value);
   if (tenths == null) throw exposed("عدد الدبل مش مفهوم. مثال 1 أو 1.5");
   if (tons == null || kilos == null) throw exposed("الوزن مش مفهوم");
-  if (price == null || price < 1) throw exposed("سعر الاستلام مش مفهوم");
-  postReceipt(state, {
+  if (price == null || price < 0) throw exposed("سعر الاستلام مش مفهوم");
+  const receiptId = postReceipt(state, {
     date: form.date.value,
     landId: form.landId.value,
     driver: form.driver.value,
@@ -1114,7 +1132,8 @@ function onReceiveSubmit(form) {
     })),
   });
   save();
-  setFlash("ok", "الدبل دخل التلاجة.");
+  const receipt = state.receipts.find((item) => item.id === receiptId);
+  setFlash("ok", `${dablLabel(receipt)} دخل التلاجة.`);
   view = "fridges";
 }
 
@@ -1143,7 +1162,8 @@ function onSellSubmit(form) {
     throw error;
   }
   save();
-  setFlash("ok", "البيع اتسجل. القايم خرج من التلاجة، والفرق عصاية ومش اتخصم تاني.");
+  const sold = [...new Set(lines.map((line) => dablLabel(state.receipts.find((item) => item.id === line.receiptId))))].join(" و");
+  setFlash("ok", `البيع اتسجل من ${sold}. القايم خرج من التلاجة، والفرق عصاية ومش اتخصم تاني.`);
   view = "match";
 }
 

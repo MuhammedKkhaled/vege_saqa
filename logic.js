@@ -25,7 +25,7 @@ const THOUSANDTHS_PER_TENTH = 100;
 
 export function createState() {
   return {
-    version: 4,
+    version: 6,
     nextFridgeNo: 1,
     fridges: [],
     suppliers: [],
@@ -41,20 +41,39 @@ export function createState() {
 }
 
 export function migrateState(state) {
-  if (!state || state.version === 4) return state;
-  if (state.version !== 3) return null;
-  for (const sale of state.sales || []) {
-    if (sale.payType === "installment") sale.payType = "credit";
-    sale.installmentCount = null;
-    for (const line of sale.lines || []) {
-      line.qayemKg = line.netKg + (line.qayemKg || 0);
+  if (!state || state.version === 6) return state;
+  if (state.version === 3) {
+    for (const sale of state.sales || []) {
+      if (sale.payType === "installment") sale.payType = "credit";
+      sale.installmentCount = null;
+      for (const line of sale.lines || []) {
+        line.qayemKg = line.netKg + (line.qayemKg || 0);
+      }
     }
+    for (const movement of state.movements || []) {
+      if (movement.dir === "out") movement.qayemKg = movement.kg;
+    }
+    state.version = 4;
   }
-  for (const movement of state.movements || []) {
-    if (movement.dir === "out") movement.qayemKg = movement.kg;
-  }
-  state.version = 4;
+  if (state.version !== 4 && state.version !== 5) return null;
+  assignDablNumbers(state);
+  state.version = 6;
   return state;
+}
+
+function assignDablNumbers(state) {
+  const ordered = [...(state.receipts || [])].sort((a, b) => a.date.localeCompare(b.date) || String(a.id).localeCompare(String(b.id)));
+  ordered.forEach((receipt, index) => {
+    receipt.dablNo = index + 1;
+  });
+}
+
+function nextDablNo(state) {
+  let max = 0;
+  for (const receipt of state.receipts) {
+    if (Number.isInteger(receipt.dablNo) && receipt.dablNo > max) max = receipt.dablNo;
+  }
+  return max + 1;
 }
 
 export function uid() {
@@ -269,7 +288,8 @@ export function fridgeLots(state, fridgeId) {
         remainingThousandths: balance.thousandths,
       };
     })
-    .filter((receipt) => receipt.remainingKg > 0);
+    .filter((receipt) => receipt.remainingKg > 0)
+    .sort((a, b) => a.dablNo - b.dablNo);
 }
 
 function assertExpense(expense) {
@@ -294,7 +314,7 @@ export function postReceipt(state, input) {
   const kg = integer(input.kg, "الوزن");
   if (kg < 1) fail("اكتب وزن الدبل");
   const pricePerKgPiasters = integer(input.pricePerKgPiasters, "سعر الاستلام");
-  if (pricePerKgPiasters < 1) fail("سعر الكيلو لازم يكون أكتر من صفر");
+  if (pricePerKgPiasters < 0) fail("سعر الاستلام لا يكون بالسالب");
   const note = (input.note ?? "").trim();
   if (note.length > 200) fail("الملاحظة طويلة");
   const used = fridgeLoadThousandths(state, fridge.id);
@@ -315,6 +335,7 @@ export function postReceipt(state, input) {
     kg,
     pricePerKgPiasters,
     note,
+    dablNo: nextDablNo(state),
   };
   state.receipts.push(receipt);
   state.movements.push({
@@ -372,6 +393,7 @@ export function postTransfer(state, input) {
     pricePerKgPiasters: source.pricePerKgPiasters,
     note: `ترحيل من ${from.name}`,
     sourceReceiptId: source.id,
+    dablNo: source.dablNo || nextDablNo(state),
   });
   state.movements.push({
     id: uid(),
@@ -661,6 +683,7 @@ export function fridgeStory(state, fridgeId) {
       kind: "in",
       receiptId: receipt.id,
       land: landTitle(state, receipt.landId),
+      dablNo: receipt.dablNo,
       kg: receipt.kg,
       doublesThousandths: receiptDoubles(receipt),
     });
@@ -670,12 +693,15 @@ export function fridgeStory(state, fridgeId) {
     const otherId = movement.fromFridgeId === fridgeId ? movement.toFridgeId : movement.fromFridgeId;
     if (movement.fromFridgeId !== fridgeId && movement.toFridgeId !== fridgeId) continue;
     const other = state.fridges.find((item) => item.id === otherId);
+    const receiptId = movement.fromFridgeId === fridgeId ? movement.fromReceiptId : movement.toReceiptId;
+    const receipt = state.receipts.find((item) => item.id === receiptId);
     events.push({
       date: movement.date,
       sort: 2,
       kind: movement.fromFridgeId === fridgeId ? "shift-out" : "shift-in",
-      receiptId: movement.fromFridgeId === fridgeId ? movement.fromReceiptId : movement.toReceiptId,
+      receiptId,
       land: landTitle(state, movement.landId),
+      dablNo: receipt?.dablNo,
       kg: movement.kg,
       doublesThousandths: movement.doublesThousandths,
       otherName: other ? other.name : "",
@@ -693,6 +719,7 @@ export function fridgeStory(state, fridgeId) {
         saleId: sale.id,
         receiptId: receipt.id,
         land: landTitle(state, receipt.landId),
+        dablNo: receipt.dablNo,
         traderName: trader ? trader.name : "",
         netKg: line.netKg,
         qayemKg: line.qayemKg,
@@ -712,7 +739,7 @@ export function fridgeStory(state, fridgeId) {
     day.lands = present.flatMap((receipt) => {
       const balance = lotBalance(state, receipt.id, null, day.date);
       if (balance.kg <= 0) return [];
-      return [{ land: landTitle(state, receipt.landId), kg: balance.kg, thousandths: balance.thousandths }];
+      return [{ land: landTitle(state, receipt.landId), dablNo: receipt.dablNo, kg: balance.kg, thousandths: balance.thousandths }];
     });
     day.endKg = day.lands.reduce((sum, land) => sum + land.kg, 0);
     day.endThousandths = day.lands.reduce((sum, land) => sum + land.thousandths, 0);
