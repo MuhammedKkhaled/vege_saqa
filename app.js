@@ -21,6 +21,7 @@ import {
   lotRemainingKg,
   postDiscount,
   postExpense,
+  postLooseSale,
   postPayment,
   postReceipt,
   postSale,
@@ -52,6 +53,7 @@ let editFridgeId = null;
 let transferReceiptId = null;
 let editSupplierId = null;
 let editLandId = null;
+let looseInvoiceId = null;
 let flash = null;
 let resetArmed = false;
 
@@ -158,8 +160,8 @@ function load() {
     if (!parsed || !Array.isArray(parsed.fridges) || !Array.isArray(parsed.lands)) throw new Error("bad");
     const previous = parsed.version;
     state = migrateState(parsed);
-    if (!state || state.version !== 6) throw new Error("bad");
-    if (previous !== 6) save();
+    if (!state || state.version !== 7) throw new Error("bad");
+    if (previous !== 7) save();
   } catch {
     state = demoState();
     save();
@@ -312,6 +314,9 @@ function renderHistory() {
       }
       if (event.kind === "shift-in") {
         return `<li><span>ترحيل ${esc(dablLabel(event.dablNo))} من ${esc(event.otherName)} · ${esc(event.land)} · ${esc(formatThousandths(event.doublesThousandths))} دبل</span><span>${esc(weightText(event.kg))}</span></li>`;
+      }
+      if (event.kind === "loose") {
+        return `<li><span>بيعة فرط من ${esc(dablLabel(event.dablNo))} · ${esc(event.land)} · ${esc(weightText(event.kg))}</span><span>${egp(event.totalPiasters)}</span></li>`;
       }
       return `<li><span>خارج من ${esc(dablLabel(event.dablNo))} ل${esc(event.traderName)} · ${esc(event.land)} · قايم ${esc(weightText(event.qayemKg))} · صافي ${esc(weightText(event.netKg))}</span><span>فرق ${esc(weightText(event.qayemKg - event.netKg))}</span></li>`;
     }).join("");
@@ -918,11 +923,98 @@ function renderSuppliers() {
     </form>`;
 }
 
+function looseDabls(sale) {
+  const labels = sale.lines.map((line) => dablLabel(state.receipts.find((item) => item.id === line.receiptId)));
+  return [...new Set(labels.filter(Boolean))].join("، ");
+}
+
+function renderLooseInvoice(id) {
+  const sale = (state.looseSales || []).find((item) => item.id === id);
+  if (!sale) return `<p>الفاتورة مش موجودة.</p>`;
+  const rows = sale.lines.map((line) => {
+    const receipt = state.receipts.find((item) => item.id === line.receiptId);
+    return `<tr>
+      <td>${esc(dablLabel(receipt))}</td>
+      <td>${esc(lotCaption(receipt?.landId))}</td>
+      <td>${esc(weightText(line.kg))}</td>
+      <td>${egp(line.pricePerKgPiasters)}</td>
+      <td>${num(line.boxes)}</td>
+      <td>${line.boxes ? egp(line.boxPricePiasters) : "—"}</td>
+      <td>${egp(line.totalPiasters)}</td>
+    </tr>`;
+  }).join("");
+  return `${renderFlash()}
+    <p class="no-print"><button type="button" class="btn secondary" data-loose-back>رجوع للبيعة</button></p>
+    <div class="statement-actions no-print">
+      <button type="button" class="btn" data-print>اطبع الفاتورة</button>
+    </div>
+    <h2>فاتورة بيعة فرط</h2>
+    <p class="help">${esc(formatDate(sale.date))}</p>
+    <div class="table-frame">
+      <table class="ledger boxed">
+        <thead><tr><th>الدبل</th><th>الأرض</th><th>الكيلو</th><th>سعر الكيلو</th><th>الصناديق</th><th>سعر الصندوق</th><th>الفلوس</th></tr></thead>
+        <tbody>
+          ${rows}
+          <tr><td colspan="6">الموز</td><td>${egp(sale.goodsPiasters)}</td></tr>
+          <tr><td colspan="6">الصناديق</td><td>${egp(sale.boxesPiasters)}</td></tr>
+          <tr><td colspan="6"><strong>الإجمالي</strong></td><td><strong>${egp(sale.totalPiasters)}</strong></td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="help">الكيلو خرج من الدبل المكتوب. فلوس الصناديق اتزادت على فلوس الموز.</p>`;
+}
+
+function renderLoose() {
+  if (looseInvoiceId) return renderLooseInvoice(looseInvoiceId);
+  const lots = state.receipts
+    .filter((receipt) => lotRemainingKg(state, receipt.id) > 0)
+    .sort((a, b) => (a.dablNo || 0) - (b.dablNo || 0));
+  const cards = lots.map((receipt) => {
+    const fridge = state.fridges.find((item) => item.id === receipt.fridgeId);
+    const left = lotRemainingKg(state, receipt.id);
+    return `<section class="sheet" data-receipt="${receipt.id}">
+      <h3>${esc(dablLabel(receipt))} · ${esc(fridge?.name || "")} · ${esc(lotCaption(receipt.landId))}</h3>
+      <p class="help">باقي ${esc(weightText(left))} في الدبل ده</p>
+      <div class="grid-2">
+        <label>الكيلو<input data-loose-kg inputmode="numeric" placeholder="اللي هيطلع"></label>
+        <label>سعر الكيلو<input data-loose-price inputmode="decimal" placeholder="0"></label>
+        <label>عدد الصناديق<input data-loose-boxes inputmode="numeric" placeholder="0"></label>
+        <label>سعر الصندوق<input data-loose-box-price inputmode="decimal" placeholder="0"></label>
+      </div>
+      <p class="meter" data-loose-line-meter></p>
+    </section>`;
+  }).join("");
+  const saved = [...(state.looseSales || [])].reverse().map((sale) => `<tr>
+      <td>${esc(formatDate(sale.date))}</td>
+      <td>${esc(looseDabls(sale))}</td>
+      <td>${egp(sale.totalPiasters)}</td>
+      <td><button type="button" class="btn secondary" data-loose-invoice="${sale.id}">الفاتورة</button></td>
+    </tr>`).join("");
+  return `${renderFlash()}
+    <h2>بيعة فرط</h2>
+    <p class="lead">موز آخر الدبل، مش للبياع. الكيلو يتشال من الدبل، والفاتورة فيها رقم الدبل والأرض.</p>
+    <form id="loose-form">
+      <label>التاريخ<input name="date" type="date" required value="${todayIso()}"></label>
+      ${cards || "<p>مفيش موز فاضل في الدبلات.</p>"}
+      <p id="loose-meter" class="meter"></p>
+      <p><button class="btn" type="submit" ${cards ? "" : "disabled"}>سجّل البيعة</button></p>
+    </form>
+    <h3>فواتير البيعة</h3>
+    <p class="help">الفاتورة تتطبع، وتتحفظ هنا لتابة الفواتير.</p>
+    <div class="table-frame">
+      <table class="ledger boxed">
+        <thead><tr><th>اليوم</th><th>الدبل</th><th>الفلوس</th><th class="no-print">الفاتورة</th></tr></thead>
+        <tbody>${saved || `<tr><td colspan="4">لسه مفيش بيعة.</td></tr>`}</tbody>
+      </table>
+    </div>`;
+}
+
 const views = {
   fridges: renderFridges,
   history: renderHistory,
   receive: renderReceive,
   sell: renderSell,
+  loose: renderLoose,
   suppliers: renderSuppliers,
   traders: renderTraders,
   expenses: renderExpenses,
@@ -1176,6 +1268,64 @@ function onSellSubmit(form) {
   view = "match";
 }
 
+function readLooseLines(form) {
+  const lines = [];
+  for (const section of form.querySelectorAll("[data-receipt]")) {
+    const kg = kilosToKg(section.querySelector("[data-loose-kg]").value);
+    const price = poundsToPiasters(section.querySelector("[data-loose-price]").value);
+    const boxes = kilosToKg(section.querySelector("[data-loose-boxes]").value);
+    const boxPrice = poundsToPiasters(section.querySelector("[data-loose-box-price]").value);
+    if (kg == null || price == null || boxes == null || boxPrice == null) return null;
+    if (kg === 0 && boxes === 0) continue;
+    lines.push({
+      receiptId: section.dataset.receipt,
+      kg,
+      pricePerKgPiasters: price,
+      boxes,
+      boxPricePiasters: boxPrice,
+    });
+  }
+  return lines;
+}
+
+function updateLooseMeter() {
+  const form = document.querySelector("#loose-form");
+  if (!form) return;
+  let total = 0;
+  let any = false;
+  for (const section of form.querySelectorAll("[data-receipt]")) {
+    const meter = section.querySelector("[data-loose-line-meter]");
+    const kg = kilosToKg(section.querySelector("[data-loose-kg]").value);
+    const price = poundsToPiasters(section.querySelector("[data-loose-price]").value);
+    const boxes = kilosToKg(section.querySelector("[data-loose-boxes]").value);
+    const boxPrice = poundsToPiasters(section.querySelector("[data-loose-box-price]").value);
+    if (kg == null || price == null || boxes == null || boxPrice == null) {
+      meter.textContent = "الرقم مش مفهوم";
+      continue;
+    }
+    if (kg === 0 && boxes === 0) {
+      meter.textContent = "";
+      continue;
+    }
+    const goods = kg * price;
+    const boxesMoney = boxes * boxPrice;
+    total += goods + boxesMoney;
+    any = true;
+    meter.textContent = `${num(kg)} كيلو × ${egp(price)} = ${egp(goods)}. الصناديق ${num(boxes)} × ${egp(boxPrice)} = ${egp(boxesMoney)}. السطر ${egp(goods + boxesMoney)}.`;
+  }
+  const grand = document.querySelector("#loose-meter");
+  if (grand) grand.textContent = any ? `جملة البيعة ${egp(total)}` : "اكتب الكيلو وسعره، وعدد الصناديق وسعر الصندوق.";
+}
+
+function onLooseSubmit(form) {
+  const lines = readLooseLines(form);
+  if (!lines) throw exposed("الكيلو أو السعر مش مفهوم");
+  const sale = postLooseSale(state, { date: form.date.value, lines });
+  save();
+  looseInvoiceId = sale.id;
+  setFlash("ok", "البيعة اتسجلت، والكيلو خرج من الدبل.");
+}
+
 function render() {
   document.querySelector("#screen").innerHTML = views[view]();
   document.querySelectorAll("nav [data-nav]").forEach((button) => {
@@ -1184,6 +1334,7 @@ function render() {
   renderStatus();
   if (view === "receive") updateReceiveMeter();
   if (view === "sell") updateSellMeter();
+  if (view === "loose") updateLooseMeter();
   if (view === "traders") updateSettlePreview();
   if (view === "fridges" && transferReceiptId) updateTransferMeter();
 }
@@ -1191,6 +1342,17 @@ function render() {
 document.addEventListener("click", (event) => {
   if (event.target.closest("[data-print]")) {
     window.print();
+    return;
+  }
+  if (event.target.closest("[data-loose-back]")) {
+    looseInvoiceId = null;
+    render();
+    return;
+  }
+  const looseInvoice = event.target.closest("[data-loose-invoice]");
+  if (looseInvoice) {
+    looseInvoiceId = looseInvoice.dataset.looseInvoice;
+    render();
     return;
   }
   const whatsApp = event.target.closest("[data-whatsapp]");
@@ -1212,6 +1374,7 @@ document.addEventListener("click", (event) => {
     if (view !== "history") historyFridgeId = null;
     editFridgeId = null;
     transferReceiptId = null;
+    looseInvoiceId = null;
     if (view !== "suppliers") {
       editSupplierId = null;
       editLandId = null;
@@ -1349,6 +1512,7 @@ document.addEventListener("click", (event) => {
 document.addEventListener("input", (event) => {
   if (event.target.closest("#receive-form")) updateReceiveMeter();
   if (event.target.closest("#sell-form")) updateSellMeter();
+  if (event.target.closest("#loose-form")) updateLooseMeter();
   if (event.target.closest("#transfer-form")) updateTransferMeter();
   if (event.target.closest("#settle-form")) updateSettlePreview();
   const editForm = event.target.closest("#edit-sale-form");
@@ -1445,6 +1609,11 @@ document.addEventListener("submit", (event) => {
     }
     if (form.id === "sell-form") {
       onSellSubmit(form);
+      render();
+      return;
+    }
+    if (form.id === "loose-form") {
+      onLooseSubmit(form);
       render();
       return;
     }
@@ -1561,6 +1730,7 @@ function startLedger() {
     if (view !== "history") historyFridgeId = null;
     editFridgeId = null;
     transferReceiptId = null;
+    looseInvoiceId = null;
     if (view !== "suppliers") {
       editSupplierId = null;
       editLandId = null;

@@ -7,6 +7,7 @@
  * القايم هو إجمالي الكيلو الخارج من التلاجة. الصافي هو نفس الكمية من غير العصاية.
  * الفرق = القايم − الصافي، وبيظهر في الفاتورة، ومش بيتخصم مرة تانية.
  * فلوس البياع على الصافي. الكاش مدفوع، والأجل دين.
+ * بيعة الفرط موز آخر الدبل، مش للبياع. الكيلو يخرج من الدبل، والفلوس = الكيلو × سعر الكيلو + الصناديق × سعر الصندوق.
  * بيانات البياعين والموردين، ومنها التليفون، على الجهاز فقط ومن غير أرقام كروت. ده مش إقرار ضريبي.
  */
 
@@ -25,7 +26,7 @@ const THOUSANDTHS_PER_TENTH = 100;
 
 export function createState() {
   return {
-    version: 6,
+    version: 7,
     nextFridgeNo: 1,
     fridges: [],
     suppliers: [],
@@ -37,11 +38,12 @@ export function createState() {
     sales: [],
     payments: [],
     discounts: [],
+    looseSales: [],
   };
 }
 
 export function migrateState(state) {
-  if (!state || state.version === 6) return state;
+  if (!state || state.version === 7) return state;
   if (state.version === 3) {
     for (const sale of state.sales || []) {
       if (sale.payType === "installment") sale.payType = "credit";
@@ -55,9 +57,13 @@ export function migrateState(state) {
     }
     state.version = 4;
   }
-  if (state.version !== 4 && state.version !== 5) return null;
-  assignDablNumbers(state);
-  state.version = 6;
+  if (state.version === 4 || state.version === 5) {
+    assignDablNumbers(state);
+    state.version = 6;
+  }
+  if (state.version !== 6) return null;
+  if (!Array.isArray(state.looseSales)) state.looseSales = [];
+  state.version = 7;
   return state;
 }
 
@@ -410,6 +416,68 @@ export function postTransfer(state, input) {
   return receiptId;
 }
 
+export function postLooseSale(state, input) {
+  if (!isIsoDate(input.date)) fail("تاريخ البيعة غير صالح");
+  if (!Array.isArray(state.looseSales)) state.looseSales = [];
+  if (!Array.isArray(input.lines) || input.lines.length === 0) fail("اكتب كيلو البيعة");
+  const seen = new Set();
+  const lines = [];
+  for (const row of input.lines) {
+    const kg = integer(row.kg, "الكيلو");
+    const boxes = integer(row.boxes ?? 0, "عدد الصناديق");
+    const price = integer(row.pricePerKgPiasters, "سعر الكيلو");
+    const boxPrice = integer(row.boxPricePiasters ?? 0, "سعر الصندوق");
+    if (kg === 0 && boxes === 0) continue;
+    if (kg < 1) fail("اكتب كيلو البيعة");
+    if (price < 1) fail("سعر الكيلو لازم يكون أكتر من صفر");
+    if (boxes < 0) fail("عدد الصناديق لا يكون بالسالب");
+    if (boxPrice < 0) fail("سعر الصندوق لا يكون بالسالب");
+    if (boxes > 0 && boxPrice < 1) fail("اكتب سعر الصندوق");
+    const receipt = state.receipts.find((item) => item.id === row.receiptId);
+    if (!receipt) fail("الدبل مش موجود");
+    if (seen.has(receipt.id)) fail("نفس الدبل متكرر في البيعة");
+    seen.add(receipt.id);
+    if (kg > lotRemainingKg(state, receipt.id)) fail(`اللي في ${landTitle(state, receipt.landId)} أقل من الكيلو`);
+    const goodsPiasters = kg * price;
+    const boxesPiasters = boxes * (boxes > 0 ? boxPrice : 0);
+    lines.push({
+      receiptId: receipt.id,
+      kg,
+      pricePerKgPiasters: price,
+      boxes,
+      boxPricePiasters: boxes > 0 ? boxPrice : 0,
+      goodsPiasters,
+      boxesPiasters,
+      totalPiasters: goodsPiasters + boxesPiasters,
+    });
+  }
+  if (lines.length === 0) fail("اكتب كيلو البيعة");
+  const sale = {
+    id: uid(),
+    date: input.date,
+    lines,
+    goodsPiasters: lines.reduce((sum, line) => sum + line.goodsPiasters, 0),
+    boxesPiasters: lines.reduce((sum, line) => sum + line.boxesPiasters, 0),
+    totalPiasters: lines.reduce((sum, line) => sum + line.totalPiasters, 0),
+  };
+  state.looseSales.push(sale);
+  for (const line of sale.lines) {
+    const receipt = state.receipts.find((item) => item.id === line.receiptId);
+    state.movements.push({
+      id: uid(),
+      dir: "out",
+      date: sale.date,
+      fridgeId: receipt.fridgeId,
+      receiptId: receipt.id,
+      looseSaleId: sale.id,
+      kg: line.kg,
+      netKg: line.kg,
+      qayemKg: line.kg,
+    });
+  }
+  return sale;
+}
+
 export function postExpense(state, input) {
   const receipt = state.receipts.find((item) => item.id === input.receiptId);
   if (!receipt) fail("الاستلام مش موجود");
@@ -723,6 +791,22 @@ export function fridgeStory(state, fridgeId) {
         traderName: trader ? trader.name : "",
         netKg: line.netKg,
         qayemKg: line.qayemKg,
+      });
+    }
+  }
+  for (const loose of state.looseSales || []) {
+    for (const line of loose.lines) {
+      const receipt = state.receipts.find((item) => item.id === line.receiptId);
+      if (!receipt || receipt.fridgeId !== fridgeId) continue;
+      events.push({
+        date: loose.date,
+        sort: 4,
+        kind: "loose",
+        receiptId: receipt.id,
+        land: landTitle(state, receipt.landId),
+        dablNo: receipt.dablNo,
+        kg: line.kg,
+        totalPiasters: line.totalPiasters,
       });
     }
   }
