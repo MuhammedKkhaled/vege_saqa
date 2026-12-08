@@ -8,15 +8,18 @@
  * الفرق = القايم − الصافي، وبيظهر في الفاتورة، ومش بيتخصم مرة تانية.
  * فلوس البياع على الصافي. الكاش مدفوع، والأجل دين.
  * بيعة الفرط موز آخر الدبل، مش للبياع. الكيلو يخرج من الدبل، والفلوس = الكيلو × سعر الكيلو + الصناديق × سعر الصندوق.
+ * فاتورة اليوم لدبل واحد: بيع اليوم يتجمع حسب سعر الكيلو، والعمولة نسبة من حق البيع، والمصاريف اللي تاريخها اليوم ده تتخصم.
  * بيانات البياعين والموردين، ومنها التليفون، على الجهاز فقط ومن غير أرقام كروت. ده مش إقرار ضريبي.
  */
 
-export const EXPENSE_KINDS = ["nolon", "stack", "tip"];
+export const EXPENSE_KINDS = ["nolon", "stack", "unload", "tip", "outlay"];
 
 export const EXPENSE_LABELS = {
   nolon: "النولون",
   stack: "الرص",
+  unload: "التنزيل",
   tip: "إكرامية السواق",
+  outlay: "المصاريف",
 };
 
 const PAY_TYPES = ["cash", "credit"];
@@ -26,7 +29,7 @@ const THOUSANDTHS_PER_TENTH = 100;
 
 export function createState() {
   return {
-    version: 7,
+    version: 10,
     nextFridgeNo: 1,
     fridges: [],
     suppliers: [],
@@ -39,11 +42,13 @@ export function createState() {
     payments: [],
     discounts: [],
     looseSales: [],
+    settlements: [],
+    daySheets: [],
   };
 }
 
 export function migrateState(state) {
-  if (!state || state.version === 7) return state;
+  if (!state || state.version === 10) return state;
   if (state.version === 3) {
     for (const sale of state.sales || []) {
       if (sale.payType === "installment") sale.payType = "credit";
@@ -61,9 +66,23 @@ export function migrateState(state) {
     assignDablNumbers(state);
     state.version = 6;
   }
-  if (state.version !== 6) return null;
-  if (!Array.isArray(state.looseSales)) state.looseSales = [];
-  state.version = 7;
+  if (state.version === 6) {
+    if (!Array.isArray(state.looseSales)) state.looseSales = [];
+    state.version = 7;
+  }
+  if (state.version === 7) {
+    if (!Array.isArray(state.settlements)) state.settlements = [];
+    state.version = 8;
+  }
+  if (state.version === 8) {
+    if (!Array.isArray(state.daySheets)) state.daySheets = [];
+    state.version = 9;
+  }
+  if (state.version !== 9) return null;
+  for (const expense of state.expenses || []) {
+    if (expense.kind === "fromHim") expense.kind = "outlay";
+  }
+  state.version = 10;
   return state;
 }
 
@@ -584,7 +603,9 @@ export function postSale(state, input) {
   };
   state.sales.push(sale);
   pushSaleMovements(state, sale);
+  let settlementId = null;
   if (paidNow > 0) {
+    const owed = traderBalance(state, trader.id);
     state.payments.push({
       id: uid(),
       date: input.date,
@@ -592,8 +613,16 @@ export function postSale(state, input) {
       amountPiasters: paidNow,
       note: "دفعة مع البيع",
     });
+    settlementId = recordSettlement(state, {
+      date: input.date,
+      traderId: trader.id,
+      owedPiasters: owed,
+      paymentPiasters: paidNow,
+      discountPiasters: 0,
+      remainingPiasters: owed - paidNow,
+    }).id;
   }
-  return sale.id;
+  return { id: sale.id, settlementId };
 }
 
 export function updateSale(state, saleId, input) {
@@ -632,6 +661,14 @@ export function postPayment(state, input) {
     amountPiasters: amount,
     note,
   });
+  return recordSettlement(state, {
+    date: input.date,
+    traderId: trader.id,
+    owedPiasters: balance,
+    paymentPiasters: amount,
+    discountPiasters: 0,
+    remainingPiasters: balance - amount,
+  }).id;
 }
 
 export function postDiscount(state, input) {
@@ -651,6 +688,14 @@ export function postDiscount(state, input) {
     amountPiasters: amount,
     note,
   });
+  return recordSettlement(state, {
+    date: input.date,
+    traderId: trader.id,
+    owedPiasters: balance,
+    paymentPiasters: 0,
+    discountPiasters: amount,
+    remainingPiasters: balance - amount,
+  }).id;
 }
 
 export function settleTrader(state, input) {
@@ -689,7 +734,30 @@ export function settleTrader(state, input) {
     });
   }
   const remaining = balance - payment - discount;
-  return { payment, discount, remaining, cleared: remaining === 0 };
+  const settlement = recordSettlement(state, {
+    date: input.date,
+    traderId: trader.id,
+    owedPiasters: balance,
+    paymentPiasters: payment,
+    discountPiasters: discount,
+    remainingPiasters: remaining,
+  });
+  return { payment, discount, remaining, cleared: remaining === 0, settlementId: settlement.id };
+}
+
+function recordSettlement(state, input) {
+  if (!Array.isArray(state.settlements)) state.settlements = [];
+  const settlement = {
+    id: uid(),
+    date: input.date,
+    traderId: input.traderId,
+    owedPiasters: input.owedPiasters,
+    paymentPiasters: input.paymentPiasters,
+    discountPiasters: input.discountPiasters,
+    remainingPiasters: input.remainingPiasters,
+  };
+  state.settlements.push(settlement);
+  return settlement;
 }
 
 export function weightBooks(state) {
@@ -724,13 +792,86 @@ export function expenseDays(state) {
   const days = new Map();
   for (const expense of state.expenses) {
     if (!days.has(expense.date)) {
-      days.set(expense.date, { date: expense.date, nolon: 0, stack: 0, tip: 0, total: 0 });
+      const bucket = { date: expense.date, total: 0 };
+      for (const kind of EXPENSE_KINDS) bucket[kind] = 0;
+      days.set(expense.date, bucket);
     }
     const bucket = days.get(expense.date);
+    if (bucket[expense.kind] == null) bucket[expense.kind] = 0;
     bucket[expense.kind] += expense.amountPiasters;
     bucket.total += expense.amountPiasters;
   }
   return [...days.values()].sort((a, b) => a.date.localeCompare(b.date));
+}
+
+export function commissionPiasters(basePiasters, tenths) {
+  if (!Number.isInteger(basePiasters) || !Number.isInteger(tenths) || tenths <= 0 || basePiasters <= 0) return 0;
+  const product = basePiasters * tenths;
+  const whole = Math.trunc(product / 1000);
+  const rest = product % 1000;
+  return rest >= 500 ? whole + 1 : whole;
+}
+
+export function dablDayInvoice(state, receiptId, date) {
+  const receipt = state.receipts.find((item) => item.id === receiptId);
+  if (!receipt || !isIsoDate(date)) return null;
+  const groups = new Map();
+  const addKilos = (price, kg) => {
+    if (kg < 1 || price < 1) return;
+    groups.set(price, (groups.get(price) || 0) + kg);
+  };
+  for (const sale of state.sales) {
+    if (sale.date !== date) continue;
+    for (const line of sale.lines) {
+      if (line.receiptId === receiptId) addKilos(sale.pricePerKgPiasters, line.netKg);
+    }
+  }
+  for (const loose of state.looseSales || []) {
+    if (loose.date !== date) continue;
+    for (const line of loose.lines) {
+      if (line.receiptId === receiptId) addKilos(line.pricePerKgPiasters, line.kg);
+    }
+  }
+  const lines = [...groups.entries()]
+    .sort((a, b) => a[0] - b[0])
+    .map(([price, kg]) => ({ kg, pricePerKgPiasters: price, totalPiasters: kg * price }));
+  const basePiasters = lines.reduce((sum, line) => sum + line.totalPiasters, 0);
+  const expenses = EXPENSE_KINDS.map((kind) => ({
+    kind,
+    amountPiasters: state.expenses
+      .filter((expense) => expense.receiptId === receiptId && expense.date === date && expense.kind === kind)
+      .reduce((sum, expense) => sum + expense.amountPiasters, 0),
+  }));
+  const expensePiasters = expenses.reduce((sum, expense) => sum + expense.amountPiasters, 0);
+  const sheet = (state.daySheets || []).find((item) => item.receiptId === receiptId && item.date === date);
+  const commissionTenths = sheet?.commissionTenths || 0;
+  const commission = commissionPiasters(basePiasters, commissionTenths);
+  const deductionPiasters = expensePiasters + commission;
+  return {
+    receipt,
+    lines,
+    basePiasters,
+    expenses,
+    expensePiasters,
+    commissionTenths,
+    commissionPiasters: commission,
+    deductionPiasters,
+    netPiasters: basePiasters - deductionPiasters,
+  };
+}
+
+export function setDayCommission(state, receiptId, date, tenths) {
+  if (!isIsoDate(date)) fail("تاريخ الفاتورة غير صالح");
+  const receipt = state.receipts.find((item) => item.id === receiptId);
+  if (!receipt) fail("الدبل مش موجود");
+  if (!Number.isInteger(tenths) || tenths < 0 || tenths > 1000) fail("العمولة من 0 إلى 100");
+  if (!Array.isArray(state.daySheets)) state.daySheets = [];
+  let sheet = state.daySheets.find((item) => item.receiptId === receiptId && item.date === date);
+  if (!sheet) {
+    sheet = { id: uid(), receiptId, date, commissionTenths: tenths };
+    state.daySheets.push(sheet);
+  } else sheet.commissionTenths = tenths;
+  return sheet;
 }
 
 export function receiptExpenseDays(state, receiptId) {

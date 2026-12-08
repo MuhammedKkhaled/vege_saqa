@@ -460,6 +460,27 @@ a.btn { display: inline-flex; align-items: center; text-decoration: none; }
   .bananas { transition: none; }
 }
 
+.signature-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 40px;
+  margin-top: 56px;
+}
+
+.signature {
+  flex: 1;
+  max-width: 280px;
+  text-align: center;
+  font-weight: 700;
+}
+
+.signature-line {
+  display: block;
+  height: 72px;
+  border-bottom: 1px solid var(--ink);
+  margin-bottom: 8px;
+}
+
 @media print {
   body { background: #fff; }
   .sign, .no-print, .modal-back { display: none !important; }

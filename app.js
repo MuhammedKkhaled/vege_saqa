@@ -1,11 +1,14 @@
 import {
+  EXPENSE_KINDS,
   EXPENSE_LABELS,
   FRIDGE_DOUBLE_TENTHS,
   addFridge,
   addLand,
   addSupplier,
   addTrader,
+  commissionPiasters,
   createState,
+  dablDayInvoice,
   demoState,
   expenseDays,
   formatThousandths,
@@ -28,6 +31,7 @@ import {
   postTransfer,
   receiptExpenseDays,
   renameFridge,
+  setDayCommission,
   settleTrader,
   supplierById,
   traderBalance,
@@ -54,6 +58,9 @@ let transferReceiptId = null;
 let editSupplierId = null;
 let editLandId = null;
 let looseInvoiceId = null;
+let settlementSlipId = null;
+let dayDate = "";
+let dayReceiptId = "";
 let flash = null;
 let resetArmed = false;
 
@@ -160,8 +167,8 @@ function load() {
     if (!parsed || !Array.isArray(parsed.fridges) || !Array.isArray(parsed.lands)) throw new Error("bad");
     const previous = parsed.version;
     state = migrateState(parsed);
-    if (!state || state.version !== 7) throw new Error("bad");
-    if (previous !== 7) save();
+    if (!state || state.version !== 10) throw new Error("bad");
+    if (previous !== 10) save();
   } catch {
     state = demoState();
     save();
@@ -362,11 +369,9 @@ function renderReceive() {
       <p id="receive-meter" class="meter"></p>
       <section class="sheet">
         <h3>حساب العربية</h3>
-        <p class="help">النولون والرص والإكرامية ممكن يتكتبوا في يوم غير يوم الدخول.</p>
+        <p class="help">النولون والرص والتنزيل والإكرامية والمصاريف ممكن يتكتبوا في يوم غير يوم الدخول.</p>
         <div class="grid-3">
-          ${expenseInputs("nolon")}
-          ${expenseInputs("stack")}
-          ${expenseInputs("tip")}
+          ${EXPENSE_KINDS.map((kind) => expenseInputs(kind)).join("")}
         </div>
       </section>
       <p><button class="btn" type="submit">سجّل الاستلام</button></p>
@@ -420,15 +425,63 @@ function renderSell() {
     </form>`;
 }
 
+function latestSettlement(id) {
+  const list = state.settlements || [];
+  for (let index = list.length - 1; index >= 0; index -= 1) {
+    if (list[index].traderId === id) return list[index];
+  }
+  return null;
+}
+
+function renderSettlementSlip(id) {
+  const slip = (state.settlements || []).find((item) => item.id === id);
+  if (!slip) return `<p>فاتورة التصفية مش موجودة.</p>`;
+  const trader = state.traders.find((item) => item.id === slip.traderId);
+  const remaining = slip.remainingPiasters === 0 ? "خالص" : egp(slip.remainingPiasters);
+  const back = traderId ? "رجوع للحساب" : "رجوع للفهرس";
+  return `<p class="no-print"><button type="button" class="btn secondary" data-settlement-back>${back}</button></p>
+    <div class="statement-actions no-print">
+      <button type="button" class="btn" data-print>اطبع أو PDF</button>
+    </div>
+    <h2>فاتورة تصفية</h2>
+    <p class="lead">${esc(trader?.name || "")}</p>
+    <p class="help">${esc(formatDate(slip.date))}${trader?.phone ? ` · <bdi dir="ltr">${esc(trader.phone)}</bdi>` : ""}</p>
+    <div class="table-frame">
+      <table class="ledger boxed">
+        <tbody>
+          <tr><td>كان عليه</td><td>${egp(slip.owedPiasters)}</td></tr>
+          <tr><td>دفع</td><td>${slip.paymentPiasters ? egp(slip.paymentPiasters) : "—"}</td></tr>
+          <tr><td>اتخصم</td><td>${slip.discountPiasters ? egp(slip.discountPiasters) : "—"}</td></tr>
+          <tr><td>المتبقي</td><td><strong>${remaining}</strong></td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="signature-row">
+      <div class="signature">
+        <span class="signature-line"></span>
+        <span>إمضاء سعيد السنهوي</span>
+      </div>
+      <div class="signature">
+        <span class="signature-line"></span>
+        <span>إمضاء المحاسب</span>
+      </div>
+    </div>`;
+}
+
 function renderTraders() {
+  if (settlementSlipId) return renderSettlementSlip(settlementSlipId);
   if (traderId) return renderTrader(traderId);
   const rows = state.traders.map((trader) => {
     const balance = traderBalance(state, trader.id);
     const status = balance > 0 ? "لسه عليه" : balance < 0 ? "له رصيد" : "صفّى، مفيش عليه";
     const klass = balance > 0 ? "owe" : "clear";
+    const latest = latestSettlement(trader.id);
+    const slipButton = latest
+      ? `<button type="button" class="btn secondary" data-settlement="${latest.id}">فاتورة التصفية</button>`
+      : "";
     const action = balance > 0
-      ? `<button type="button" class="btn secondary" data-settle="${trader.id}">صفّي</button>`
-      : "—";
+      ? `<button type="button" class="btn secondary" data-settle="${trader.id}">صفّي</button>${slipButton}`
+      : (slipButton || "—");
     return `<tr data-trader-row data-name="${esc(trader.name)}">
       <td><button type="button" class="link" data-open-trader="${trader.id}">${esc(trader.name)}</button></td>
       <td class="${klass}">${status}</td>
@@ -790,9 +843,7 @@ function renderExpenses() {
     <h3>${esc(formatDate(day.date))}</h3>
     <ul>
       <li><span>الدبل</span><span>${esc(expenseDabls(day.date))}</span></li>
-      <li><span>النولون</span><span>${day.nolon ? egp(day.nolon) : "—"}</span></li>
-      <li><span>الرص</span><span>${day.stack ? egp(day.stack) : "—"}</span></li>
-      <li><span>إكرامية السواق</span><span>${day.tip ? egp(day.tip) : "—"}</span></li>
+      ${EXPENSE_KINDS.map((kind) => `<li><span>${EXPENSE_LABELS[kind]}</span><span>${day[kind] ? egp(day[kind]) : "—"}</span></li>`).join("")}
       <li><span>جملة اليوم</span><strong>${egp(day.total)}</strong></li>
     </ul>
   </article>`).join("");
@@ -808,9 +859,7 @@ function renderExpenses() {
       <ul class="plain-list">${lines || "<li>لسه مفيش مصروف</li>"}</ul>
       <form class="late-expense row" data-receipt="${receipt.id}">
         <label>نوع<select name="kind">
-          <option value="nolon">النولون</option>
-          <option value="stack">الرص</option>
-          <option value="tip">إكرامية السواق</option>
+          ${EXPENSE_KINDS.map((kind) => `<option value="${kind}">${EXPENSE_LABELS[kind]}</option>`).join("")}
         </select></label>
         <label>اليوم<input name="date" type="date" required value="${todayIso()}"></label>
         <label>المبلغ جنيه<input name="amount" inputmode="decimal" required></label>
@@ -819,8 +868,8 @@ function renderExpenses() {
     </article>`;
   }).join("");
   return `${renderFlash()}
-    <h2>النولون والرص والإكرامية</h2>
-    <p class="lead">المصاريف دي طلعت في ${num(days.length)} ${days.length === 1 ? "يوم" : "أيام"}.</p>
+    <h2>مصاريف الدبل</h2>
+    <p class="lead">النولون والرص والتنزيل والإكرامية والمصاريف. الدخان وغيره يتكتب مصاريف.</p>
     <div class="days">${dayCards || "<p>لسه مفيش مصاريف.</p>"}</div>
     ${trucks}`;
 }
@@ -1009,6 +1058,92 @@ function renderLoose() {
     </div>`;
 }
 
+function percentToTenths(raw) {
+  const text = String(raw ?? "").trim().replace("٫", ".").replace(",", ".");
+  if (!text) return 0;
+  if (!/^\d+(\.\d)?$/.test(text)) return null;
+  const [whole, fraction = "0"] = text.split(".");
+  const tenths = Number(whole) * 10 + Number(fraction);
+  return tenths > 1000 ? null : tenths;
+}
+
+function tenthsToPercent(tenths) {
+  const whole = Math.floor(tenths / 10);
+  const rest = tenths % 10;
+  return rest ? `${whole}.${rest}` : String(whole);
+}
+
+function renderDay() {
+  const date = dayDate || todayIso();
+  const receipts = [...state.receipts].sort((a, b) => (a.dablNo || 0) - (b.dablNo || 0));
+  const receiptId = receipts.some((receipt) => receipt.id === dayReceiptId) ? dayReceiptId : (receipts[0]?.id || "");
+  const options = receipts.map((receipt) => {
+    const fridge = state.fridges.find((item) => item.id === receipt.fridgeId);
+    const selected = receipt.id === receiptId ? " selected" : "";
+    return `<option value="${receipt.id}"${selected}>${esc(dablLabel(receipt))} · ${esc(lotCaption(receipt.landId))} · ${esc(fridge?.name || "")}</option>`;
+  }).join("");
+  const invoice = receiptId ? dablDayInvoice(state, receiptId, date) : null;
+  const receipt = invoice?.receipt;
+  const fridge = state.fridges.find((item) => item.id === receipt?.fridgeId);
+  const saleRows = invoice?.lines.length
+    ? invoice.lines.map((line) => `<tr>
+        <td>${esc(weightText(line.kg))}</td>
+        <td>${egp(line.pricePerKgPiasters)}</td>
+        <td>${egp(line.totalPiasters)}</td>
+      </tr>`).join("")
+    : `<tr><td colspan="3">مفيش بيع من الدبل ده في اليوم ده.</td></tr>`;
+  const costRows = (invoice?.expenses || []).map((expense) => `<tr>
+      <td>${EXPENSE_LABELS[expense.kind]}</td>
+      <td>${expense.amountPiasters ? egp(expense.amountPiasters) : "—"}</td>
+    </tr>`).join("");
+  const percent = invoice ? tenthsToPercent(invoice.commissionTenths) : "";
+  return `${renderFlash()}
+    <h2>فاتورة اليوم</h2>
+    <p class="lead">بيع اليوم من دبل واحد. نفس سعر الكيلو بيتجمع. المصاريف اللي تاريخها اليوم ده، والعمولة، تتخصم من حق البيع.</p>
+    <form id="day-pick" class="row no-print">
+      <label>اليوم<input name="date" type="date" required value="${date}"></label>
+      <label>الدبل<select name="receiptId" required>${options}</select></label>
+    </form>
+    ${invoice ? `<article id="day-sheet">
+      <h3>فاتورة ${esc(formatDate(date))}</h3>
+      <p class="help">${esc(dablLabel(receipt))} · من أرض ${esc(lotCaption(receipt.landId))} · من ${esc(fridge?.name || "")}</p>
+      <h3>البيع</h3>
+      <p class="help">الكيلو هنا الصافي، لأن الفلوس على الصافي. نفس السعر في اليوم ده بيتجمع.</p>
+      <div class="table-frame">
+        <table class="ledger boxed">
+          <thead><tr><th>الكيلو</th><th>سعر الكيلو</th><th>الفلوس</th></tr></thead>
+          <tbody>
+            ${saleRows}
+            <tr><td colspan="2"><strong>حق البيع</strong></td><td><strong>${egp(invoice.basePiasters)}</strong></td></tr>
+          </tbody>
+        </table>
+      </div>
+      <h3>اللي يتخصم</h3>
+      <div class="table-frame">
+        <table class="ledger boxed">
+          <tbody>
+            ${costRows}
+            <tr><td id="day-commission-line">العمولة ${percent === "0" ? "0" : percent}% من ${egp(invoice.basePiasters)}</td><td id="day-commission-amount">${invoice.commissionPiasters ? egp(invoice.commissionPiasters) : "—"}</td></tr>
+            <tr><td>جملة الخصم</td><td id="day-deduction-line">${egp(invoice.deductionPiasters)}</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p class="match ${invoice.netPiasters < 0 ? "owe" : "clear"}">الباقي <strong id="day-net-line">${egp(invoice.netPiasters)}</strong></p>
+      <form id="day-commission" class="row no-print" data-receipt="${receipt.id}" data-date="${date}" data-base="${invoice.basePiasters}" data-costs="${invoice.expensePiasters}">
+        <label>العمولة %<input name="percent" inputmode="decimal" placeholder="5 أو 6" value="${invoice.commissionTenths ? percent : ""}"></label>
+      </form>
+      <form id="day-expense" class="row no-print" data-receipt="${receipt.id}" data-date="${date}">
+        <label>على الفاتورة<select name="kind">
+          ${EXPENSE_KINDS.map((kind) => `<option value="${kind}">${EXPENSE_LABELS[kind]}</option>`).join("")}
+        </select></label>
+        <label>المبلغ جنيه<input name="amount" inputmode="decimal" required></label>
+        <button class="btn secondary" type="submit">أضف على اليوم</button>
+      </form>
+      <p class="help no-print">النولون والرص والتنزيل والمصاريف ممكن يتكتبوا في الاستلام، أو هنا على فاتورة اليوم. الدخان وغيره يتكتب مصاريف. العمولة نسبة من حق البيع، مش مبلغ ثابت.</p>
+      <p class="no-print"><button type="button" class="btn" data-print>اطبع الفاتورة</button></p>
+    </article>` : "<p>لسه مفيش دبل.</p>"}`;
+}
+
 const views = {
   fridges: renderFridges,
   history: renderHistory,
@@ -1018,6 +1153,7 @@ const views = {
   suppliers: renderSuppliers,
   traders: renderTraders,
   expenses: renderExpenses,
+  day: renderDay,
   match: renderWeight,
 };
 
@@ -1201,7 +1337,7 @@ function updateSellMeter() {
 }
 
 function expenseFromForm(form) {
-  return ["nolon", "stack", "tip"].map((kind) => ({
+  return EXPENSE_KINDS.map((kind) => ({
     kind,
     amount: poundsToPiasters(form[`${kind}Amount`].value),
     date: form[`${kind}Date`].value,
@@ -1250,7 +1386,7 @@ function onSellSubmit(form) {
     trader = created.id;
   }
   try {
-    postSale(state, {
+    const posted = postSale(state, {
       date: form.date.value,
       traderId: trader,
       payType: form.payType.value,
@@ -1258,6 +1394,11 @@ function onSellSubmit(form) {
       paidNowPiasters: form.payType.value === "cash" ? 0 : paid,
       lines,
     });
+    if (posted.settlementId) {
+      traderId = trader;
+      settlementSlipId = posted.settlementId;
+      view = "traders";
+    } else view = "match";
   } catch (error) {
     if (created) state.traders = state.traders.filter((item) => item.id !== created.id);
     throw error;
@@ -1265,7 +1406,6 @@ function onSellSubmit(form) {
   save();
   const sold = [...new Set(lines.map((line) => dablLabel(state.receipts.find((item) => item.id === line.receiptId))))].join(" و");
   setFlash("ok", `البيع اتسجل من ${sold}. القايم خرج من التلاجة، والفرق عصاية ومش اتخصم تاني.`);
-  view = "match";
 }
 
 function readLooseLines(form) {
@@ -1341,7 +1481,25 @@ function render() {
 
 document.addEventListener("click", (event) => {
   if (event.target.closest("[data-print]")) {
+    const commission = document.querySelector("#day-commission");
+    if (commission && !persistDayCommission()) {
+      setFlash("error", "نسبة العمولة مش مفهومة. مثال 5 أو 6.");
+      render();
+      return;
+    }
     window.print();
+    return;
+  }
+  if (event.target.closest("[data-settlement-back]")) {
+    settlementSlipId = null;
+    render();
+    return;
+  }
+  const settlementSlip = event.target.closest("[data-settlement]");
+  if (settlementSlip) {
+    settlementSlipId = settlementSlip.dataset.settlement;
+    settleId = null;
+    render();
     return;
   }
   if (event.target.closest("[data-loose-back]")) {
@@ -1375,6 +1533,7 @@ document.addEventListener("click", (event) => {
     editFridgeId = null;
     transferReceiptId = null;
     looseInvoiceId = null;
+    settlementSlipId = null;
     if (view !== "suppliers") {
       editSupplierId = null;
       editLandId = null;
@@ -1509,10 +1668,46 @@ document.addEventListener("click", (event) => {
   }
 });
 
+function updateDayPreview() {
+  const form = document.querySelector("#day-commission");
+  if (!form) return;
+  const tenths = percentToTenths(form.percent.value);
+  const line = document.querySelector("#day-commission-line");
+  const amount = document.querySelector("#day-commission-amount");
+  const deduction = document.querySelector("#day-deduction-line");
+  const net = document.querySelector("#day-net-line");
+  if (tenths == null) {
+    if (line) line.textContent = "نسبة العمولة مش مفهومة";
+    return;
+  }
+  const base = Number(form.dataset.base);
+  const costs = Number(form.dataset.costs);
+  const commission = commissionPiasters(base, tenths);
+  const off = costs + commission;
+  const left = base - off;
+  const shown = tenthsToPercent(tenths);
+  if (line) line.textContent = `العمولة ${shown}% من ${egp(base)}`;
+  if (amount) amount.textContent = commission ? egp(commission) : "—";
+  if (deduction) deduction.textContent = egp(off);
+  if (net) net.textContent = egp(left);
+}
+
+function persistDayCommission() {
+  const form = document.querySelector("#day-commission");
+  if (!form) return true;
+  const tenths = percentToTenths(form.percent.value);
+  if (tenths == null) return false;
+  setDayCommission(state, form.dataset.receipt, form.dataset.date, tenths);
+  save();
+  updateDayPreview();
+  return true;
+}
+
 document.addEventListener("input", (event) => {
   if (event.target.closest("#receive-form")) updateReceiveMeter();
   if (event.target.closest("#sell-form")) updateSellMeter();
   if (event.target.closest("#loose-form")) updateLooseMeter();
+  if (event.target.closest("#day-commission")) updateDayPreview();
   if (event.target.closest("#transfer-form")) updateTransferMeter();
   if (event.target.closest("#settle-form")) updateSettlePreview();
   const editForm = event.target.closest("#edit-sale-form");
@@ -1539,6 +1734,14 @@ document.addEventListener("input", (event) => {
 
 document.addEventListener("change", (event) => {
   if (event.target.closest("#settle-form")) updateSettlePreview();
+  if (event.target.closest("#day-commission")) persistDayCommission();
+  const dayPick = event.target.closest("#day-pick");
+  if (dayPick) {
+    persistDayCommission();
+    dayDate = dayPick.date.value;
+    dayReceiptId = dayPick.receiptId.value;
+    render();
+  }
 });
 
 document.addEventListener("submit", (event) => {
@@ -1617,6 +1820,20 @@ document.addEventListener("submit", (event) => {
       render();
       return;
     }
+    if (form.id === "day-expense") {
+      const amount = poundsToPiasters(form.amount.value);
+      if (amount == null || amount < 1) throw exposed("اكتب المبلغ");
+      postExpense(state, {
+        receiptId: form.dataset.receipt,
+        kind: form.kind.value,
+        date: form.dataset.date,
+        amountPiasters: amount,
+      });
+      save();
+      setFlash("ok", "المصروف اتضاف على فاتورة اليوم.");
+      render();
+      return;
+    }
     if (form.id === "trader-form") {
       addTrader(state, { name: form.name.value, phone: form.phone.value });
       save();
@@ -1656,6 +1873,7 @@ document.addEventListener("submit", (event) => {
       save();
       const trader = state.traders.find((item) => item.id === form.dataset.trader);
       settleId = null;
+      settlementSlipId = result.settlementId;
       setFlash("ok", settleOutcome(trader.name, result));
       render();
       return;
@@ -1663,7 +1881,7 @@ document.addEventListener("submit", (event) => {
     if (form.id === "payment-form") {
       const amount = poundsToPiasters(form.amount.value);
       if (amount == null) throw exposed("مبلغ الدفعة مش مفهوم");
-      postPayment(state, {
+      settlementSlipId = postPayment(state, {
         traderId: form.dataset.trader,
         date: form.date.value,
         amountPiasters: amount,
@@ -1678,7 +1896,7 @@ document.addEventListener("submit", (event) => {
     if (form.id === "discount-form") {
       const amount = poundsToPiasters(form.amount.value);
       if (amount == null) throw exposed("مبلغ الخصم مش مفهوم");
-      postDiscount(state, {
+      settlementSlipId = postDiscount(state, {
         traderId: form.dataset.trader,
         date: form.date.value,
         amountPiasters: amount,
@@ -1731,6 +1949,7 @@ function startLedger() {
     editFridgeId = null;
     transferReceiptId = null;
     looseInvoiceId = null;
+    settlementSlipId = null;
     if (view !== "suppliers") {
       editSupplierId = null;
       editLandId = null;
