@@ -7,7 +7,8 @@
  * القايم هو إجمالي الكيلو الخارج من التلاجة. الصافي هو نفس الكمية من غير العصاية.
  * الفرق = القايم − الصافي، وبيظهر في الفاتورة، ومش بيتخصم مرة تانية.
  * فلوس البياع على الصافي. الكاش مدفوع، والأجل دين.
- * بيعة الفرط موز آخر الدبل، مش للبياع. الكيلو يخرج من الدبل، والفلوس = الكيلو × سعر الكيلو + الصناديق × سعر الصندوق.
+ * بيعة الفرط موز آخر الدبل. الكيلو يخرج من الدبل. اللي يتسجل على البياع = الكيلو × سعر الكيلو. الصناديق مش بتتحط عليه.
+ * رقم الدبل يتحدد على الأرض: أول دبل من الأرض دبل 1، والتاني دبل 2. نفس الرقم يتكرر لأرض تانية.
  * فاتورة اليوم لدبل واحد: بيع اليوم يتجمع حسب سعر الكيلو، والعمولة نسبة من حق البيع، والمصاريف اللي تاريخها اليوم ده تتخصم.
  * بيانات البياعين والموردين، ومنها التليفون، على الجهاز فقط ومن غير أرقام كروت. ده مش إقرار ضريبي.
  */
@@ -29,7 +30,7 @@ const THOUSANDTHS_PER_TENTH = 100;
 
 export function createState() {
   return {
-    version: 10,
+    version: 11,
     nextFridgeNo: 1,
     fridges: [],
     suppliers: [],
@@ -48,7 +49,7 @@ export function createState() {
 }
 
 export function migrateState(state) {
-  if (!state || state.version === 10) return state;
+  if (!state || state.version === 11) return state;
   if (state.version === 3) {
     for (const sale of state.sales || []) {
       if (sale.payType === "installment") sale.payType = "credit";
@@ -78,24 +79,44 @@ export function migrateState(state) {
     if (!Array.isArray(state.daySheets)) state.daySheets = [];
     state.version = 9;
   }
-  if (state.version !== 9) return null;
-  for (const expense of state.expenses || []) {
-    if (expense.kind === "fromHim") expense.kind = "outlay";
+  if (state.version === 9) {
+    for (const expense of state.expenses || []) {
+      if (expense.kind === "fromHim") expense.kind = "outlay";
+    }
+    state.version = 10;
   }
-  state.version = 10;
+  if (state.version !== 10) return null;
+  assignDablNumbers(state);
+  state.version = 11;
   return state;
 }
 
 function assignDablNumbers(state) {
-  const ordered = [...(state.receipts || [])].sort((a, b) => a.date.localeCompare(b.date) || String(a.id).localeCompare(String(b.id)));
-  ordered.forEach((receipt, index) => {
-    receipt.dablNo = index + 1;
-  });
+  const originals = [...(state.receipts || [])]
+    .filter((receipt) => !receipt.sourceReceiptId)
+    .sort((a, b) => a.date.localeCompare(b.date) || String(a.id).localeCompare(String(b.id)));
+  const counters = new Map();
+  for (const receipt of originals) {
+    const next = (counters.get(receipt.landId) || 0) + 1;
+    counters.set(receipt.landId, next);
+    receipt.dablNo = next;
+  }
+  const byId = new Map((state.receipts || []).map((receipt) => [receipt.id, receipt]));
+  const rootNo = (receipt, seen = new Set()) => {
+    if (!receipt?.sourceReceiptId || seen.has(receipt.id)) return receipt?.dablNo;
+    seen.add(receipt.id);
+    const source = byId.get(receipt.sourceReceiptId);
+    return source ? rootNo(source, seen) : receipt.dablNo;
+  };
+  for (const receipt of state.receipts || []) {
+    if (receipt.sourceReceiptId) receipt.dablNo = rootNo(receipt);
+  }
 }
 
-function nextDablNo(state) {
+function nextDablNo(state, landId) {
   let max = 0;
   for (const receipt of state.receipts) {
+    if (receipt.landId !== landId || receipt.sourceReceiptId) continue;
     if (Number.isInteger(receipt.dablNo) && receipt.dablNo > max) max = receipt.dablNo;
   }
   return max + 1;
@@ -248,7 +269,14 @@ export function lotBalance(state, receiptId, exceptSaleId = null, untilDate = nu
     if (untilDate && movement.date > untilDate) continue;
     if (movement.dir === "out" && movement.receiptId === receiptId) {
       if (exceptSaleId && movement.saleId === exceptSaleId) continue;
-      events.push({ date: movement.date, sort: 3, id: movement.id, kind: "sale", kg: movement.kg });
+      events.push({
+        date: movement.date,
+        sort: movement.finishId ? 4 : 3,
+        id: movement.id,
+        kind: movement.finishId ? "drop" : "sale",
+        kg: movement.kg,
+        thousandths: movement.finishId ? (movement.doublesThousandths || 0) : 0,
+      });
     } else if (movement.dir === "shift" && movement.fromReceiptId === receiptId) {
       events.push({
         date: movement.date,
@@ -264,7 +292,7 @@ export function lotBalance(state, receiptId, exceptSaleId = null, untilDate = nu
   let kg = receipt.kg;
   let thousandths = receiptDoubles(receipt);
   for (const event of events) {
-    if (event.kind === "shift") {
+    if (event.kind === "shift" || event.kind === "drop") {
       thousandths -= event.thousandths;
       kg -= event.kg;
     } else if (kg > 0 && thousandths > 0) {
@@ -275,6 +303,55 @@ export function lotBalance(state, receiptId, exceptSaleId = null, untilDate = nu
     }
   }
   return { kg, thousandths: Math.max(0, thousandths) };
+}
+
+export function updateReceiptKg(state, receiptId, kg) {
+  const receipt = state.receipts.find((item) => item.id === receiptId);
+  if (!receipt || receipt.sourceReceiptId) fail("الدبل مش موجود");
+  const next = integer(kg, "الوزن");
+  if (next < 1) fail("اكتب وزن الدبل");
+  let gone = 0;
+  for (const movement of state.movements) {
+    if (movement.dir === "out" && movement.receiptId === receipt.id) gone += movement.kg;
+    if (movement.dir === "shift" && movement.fromReceiptId === receipt.id) gone += movement.kg;
+  }
+  if (next < gone) fail(`الوزن أقل من اللي خرج من التلاجة. الخارج ${gone} كيلو`);
+  const inbound = state.movements.find((movement) => movement.dir === "in" && movement.receiptId === receipt.id);
+  if (!inbound) fail("دخول الدبل مش موجود");
+  receipt.kg = next;
+  inbound.kg = next;
+}
+
+function lotSpent(balance) {
+  if (balance.kg <= 0 && balance.thousandths <= 0) return false;
+  if (balance.kg <= 0 || balance.thousandths <= 0) return true;
+  return Math.round(balance.thousandths / THOUSANDTHS_PER_TENTH) <= 0;
+}
+
+export function releaseFinishedLots(state, date, receiptIds = null) {
+  if (!isIsoDate(date)) fail("تاريخ التصفير غير صالح");
+  const ids = receiptIds || state.receipts.map((receipt) => receipt.id);
+  let changed = false;
+  for (const receiptId of ids) {
+    const receipt = state.receipts.find((item) => item.id === receiptId);
+    if (!receipt) continue;
+    const balance = lotBalance(state, receipt.id);
+    if (!lotSpent(balance)) continue;
+    state.movements.push({
+      id: uid(),
+      dir: "out",
+      date,
+      fridgeId: receipt.fridgeId,
+      receiptId: receipt.id,
+      finishId: uid(),
+      kg: Math.max(0, balance.kg),
+      netKg: Math.max(0, balance.kg),
+      qayemKg: Math.max(0, balance.kg),
+      doublesThousandths: Math.max(0, balance.thousandths),
+    });
+    changed = true;
+  }
+  return changed;
 }
 
 export function lotRemainingKg(state, receiptId, exceptSaleId = null) {
@@ -302,6 +379,30 @@ export function fridgeRemainingKg(state, fridgeId) {
   return total;
 }
 
+export function clearFridge(state, input) {
+  if (!isIsoDate(input.date)) fail("تاريخ التصفير غير صالح");
+  const fridge = state.fridges.find((item) => item.id === input.fridgeId);
+  if (!fridge) fail("التلاجة مش موجودة");
+  const lots = fridgeLots(state, fridge.id);
+  if (lots.length === 0) fail("التلاجة فاضية");
+  const clearId = uid();
+  for (const lot of lots) {
+    state.movements.push({
+      id: uid(),
+      dir: "out",
+      date: input.date,
+      fridgeId: fridge.id,
+      receiptId: lot.id,
+      clearId,
+      kg: lot.remainingKg,
+      netKg: lot.remainingKg,
+      qayemKg: lot.remainingKg,
+      doublesThousandths: lot.remainingThousandths,
+    });
+  }
+  return clearId;
+}
+
 export function fridgeLots(state, fridgeId) {
   return state.receipts
     .filter((receipt) => receipt.fridgeId === fridgeId)
@@ -313,8 +414,8 @@ export function fridgeLots(state, fridgeId) {
         remainingThousandths: balance.thousandths,
       };
     })
-    .filter((receipt) => receipt.remainingKg > 0)
-    .sort((a, b) => a.dablNo - b.dablNo);
+    .filter((receipt) => receipt.remainingKg > 0 && Math.round(receipt.remainingThousandths / 100) > 0)
+    .sort((a, b) => a.dablNo - b.dablNo || landTitle(state, a.landId).localeCompare(landTitle(state, b.landId), "ar"));
 }
 
 function assertExpense(expense) {
@@ -360,7 +461,7 @@ export function postReceipt(state, input) {
     kg,
     pricePerKgPiasters,
     note,
-    dablNo: nextDablNo(state),
+    dablNo: nextDablNo(state, land.id),
   };
   state.receipts.push(receipt);
   state.movements.push({
@@ -418,7 +519,7 @@ export function postTransfer(state, input) {
     pricePerKgPiasters: source.pricePerKgPiasters,
     note: `ترحيل من ${from.name}`,
     sourceReceiptId: source.id,
-    dablNo: source.dablNo || nextDablNo(state),
+    dablNo: source.dablNo || nextDablNo(state, source.landId),
   });
   state.movements.push({
     id: uid(),
@@ -438,6 +539,11 @@ export function postTransfer(state, input) {
 export function postLooseSale(state, input) {
   if (!isIsoDate(input.date)) fail("تاريخ البيعة غير صالح");
   if (!Array.isArray(state.looseSales)) state.looseSales = [];
+  const trader = state.traders.find((item) => item.id === input.traderId);
+  if (!trader) fail("اختَر البياع");
+  const pay = readPayType(input);
+  const paidNow = integer(input.paidNowPiasters ?? 0, "المدفوع الآن");
+  if (paidNow < 0) fail("المدفوع لا يكون بالسالب");
   if (!Array.isArray(input.lines) || input.lines.length === 0) fail("اكتب كيلو البيعة");
   const seen = new Set();
   const lines = [];
@@ -471,13 +577,22 @@ export function postLooseSale(state, input) {
     });
   }
   if (lines.length === 0) fail("اكتب كيلو البيعة");
+  const goodsPiasters = lines.reduce((sum, line) => sum + line.goodsPiasters, 0);
+  const boxesPiasters = lines.reduce((sum, line) => sum + line.boxesPiasters, 0);
+  if (pay.payType === "cash") {
+    if (paidNow !== 0) fail("بيع الكاش يتسجل مدفوع بالكامل من غير دفعة منفصلة");
+  } else if (paidNow > traderBalance(state, trader.id) + goodsPiasters) {
+    fail("المدفوع أكبر من اللي هيبقى على البياع");
+  }
   const sale = {
     id: uid(),
     date: input.date,
+    traderId: trader.id,
+    payType: pay.payType,
     lines,
-    goodsPiasters: lines.reduce((sum, line) => sum + line.goodsPiasters, 0),
-    boxesPiasters: lines.reduce((sum, line) => sum + line.boxesPiasters, 0),
-    totalPiasters: lines.reduce((sum, line) => sum + line.totalPiasters, 0),
+    goodsPiasters,
+    boxesPiasters,
+    totalPiasters: goodsPiasters + boxesPiasters,
   };
   state.looseSales.push(sale);
   for (const line of sale.lines) {
@@ -494,7 +609,27 @@ export function postLooseSale(state, input) {
       qayemKg: line.kg,
     });
   }
-  return sale;
+  releaseFinishedLots(state, sale.date, lines.map((line) => line.receiptId));
+  let settlementId = null;
+  if (paidNow > 0) {
+    const owed = traderBalance(state, trader.id);
+    state.payments.push({
+      id: uid(),
+      date: input.date,
+      traderId: trader.id,
+      amountPiasters: paidNow,
+      note: "دفعة مع البيع",
+    });
+    settlementId = recordSettlement(state, {
+      date: input.date,
+      traderId: trader.id,
+      owedPiasters: owed,
+      paymentPiasters: paidNow,
+      discountPiasters: 0,
+      remainingPiasters: owed - paidNow,
+    }).id;
+  }
+  return { ...sale, settlementId };
 }
 
 export function postExpense(state, input) {
@@ -503,6 +638,27 @@ export function postExpense(state, input) {
   const expense = assertExpense(input);
   if (!expense) fail("اكتب المبلغ");
   state.expenses.push({ id: uid(), receiptId: receipt.id, ...expense });
+}
+
+export function setDayExpense(state, input) {
+  const receipt = state.receipts.find((item) => item.id === input.receiptId);
+  if (!receipt) fail("الاستلام مش موجود");
+  if (!isIsoDate(input.date)) fail("تاريخ المصروف غير صالح");
+  if (!EXPENSE_KINDS.includes(input.kind)) fail("نوع المصروف غير معروف");
+  const amount = integer(input.amountPiasters, "مبلغ المصروف");
+  if (amount < 0) fail("مبلغ المصروف لا يكون بالسالب");
+  state.expenses = state.expenses.filter((expense) => !(
+    expense.receiptId === receipt.id && expense.date === input.date && expense.kind === input.kind
+  ));
+  if (amount > 0) {
+    state.expenses.push({
+      id: uid(),
+      receiptId: receipt.id,
+      kind: input.kind,
+      date: input.date,
+      amountPiasters: amount,
+    });
+  }
 }
 
 function cleanLines(state, rows, exceptSaleId) {
@@ -567,6 +723,9 @@ export function traderBalance(state, traderId) {
   for (const sale of state.sales) {
     if (sale.traderId === traderId && sale.payType !== "cash") balance += sale.totalPiasters;
   }
+  for (const sale of state.looseSales || []) {
+    if (sale.traderId === traderId && sale.payType && sale.payType !== "cash") balance += sale.goodsPiasters;
+  }
   for (const payment of state.payments) {
     if (payment.traderId === traderId) balance -= payment.amountPiasters;
   }
@@ -622,6 +781,7 @@ export function postSale(state, input) {
       remainingPiasters: owed - paidNow,
     }).id;
   }
+  releaseFinishedLots(state, input.date, lines.map((line) => line.receiptId));
   return { id: sale.id, settlementId };
 }
 
@@ -641,6 +801,7 @@ export function updateSale(state, saleId, input) {
   sale.lines = lines;
   state.movements = state.movements.filter((movement) => movement.saleId !== sale.id);
   pushSaleMovements(state, sale);
+  releaseFinishedLots(state, sale.date, lines.map((line) => line.receiptId));
   return sale.id;
 }
 
@@ -880,6 +1041,47 @@ export function receiptExpenseDays(state, receiptId) {
   )].sort();
 }
 
+function receiptRoot(state, receipt) {
+  const byId = new Map(state.receipts.map((item) => [item.id, item]));
+  const seen = new Set();
+  let current = receipt;
+  while (current?.sourceReceiptId && !seen.has(current.id)) {
+    seen.add(current.id);
+    const source = byId.get(current.sourceReceiptId);
+    if (!source) break;
+    current = source;
+  }
+  return current;
+}
+
+export function landStory(state, landId) {
+  const land = landById(state, landId);
+  if (!land) return null;
+  const originals = state.receipts
+    .filter((receipt) => receipt.landId === landId && !receipt.sourceReceiptId)
+    .sort((a, b) => a.date.localeCompare(b.date) || (a.dablNo || 0) - (b.dablNo || 0));
+  const loads = originals.map((receipt) => {
+    const ids = new Set(state.receipts.filter((item) => receiptRoot(state, item)?.id === receipt.id).map((item) => item.id));
+    const fridge = state.fridges.find((item) => item.id === receipt.fridgeId);
+    const expenses = state.expenses
+      .filter((expense) => ids.has(expense.receiptId))
+      .map((expense) => ({ kind: expense.kind, date: expense.date, amountPiasters: expense.amountPiasters }))
+      .sort((a, b) => a.date.localeCompare(b.date) || a.kind.localeCompare(b.kind));
+    return {
+      receiptId: receipt.id,
+      date: receipt.date,
+      dablNo: receipt.dablNo,
+      doublesThousandths: receiptDoubles(receipt),
+      kg: receipt.kg,
+      pricePerKgPiasters: receipt.pricePerKgPiasters,
+      fridgeName: fridge ? fridge.name : "",
+      driver: receipt.driver || "",
+      expenses,
+    };
+  });
+  return { landId: land.id, name: land.name, size: land.size || "", count: loads.length, loads };
+}
+
 export function fridgeStory(state, fridgeId) {
   const fridge = state.fridges.find((item) => item.id === fridgeId);
   if (!fridge) return [];
@@ -947,9 +1149,37 @@ export function fridgeStory(state, fridgeId) {
         land: landTitle(state, receipt.landId),
         dablNo: receipt.dablNo,
         kg: line.kg,
-        totalPiasters: line.totalPiasters,
+        totalPiasters: line.goodsPiasters,
       });
     }
+  }
+  for (const movement of state.movements) {
+    if (!movement.clearId || movement.fridgeId !== fridgeId) continue;
+    const receipt = state.receipts.find((item) => item.id === movement.receiptId);
+    events.push({
+      date: movement.date,
+      sort: 5,
+      kind: "clear",
+      receiptId: movement.receiptId,
+      land: landTitle(state, receipt?.landId),
+      dablNo: receipt?.dablNo,
+      kg: movement.kg,
+      doublesThousandths: movement.doublesThousandths,
+    });
+  }
+  for (const movement of state.movements) {
+    if (!movement.finishId || movement.fridgeId !== fridgeId) continue;
+    const receipt = state.receipts.find((item) => item.id === movement.receiptId);
+    events.push({
+      date: movement.date,
+      sort: 6,
+      kind: "finish",
+      receiptId: movement.receiptId,
+      land: landTitle(state, receipt?.landId),
+      dablNo: receipt?.dablNo,
+      kg: movement.kg,
+      doublesThousandths: movement.doublesThousandths,
+    });
   }
   events.sort((a, b) => a.date.localeCompare(b.date) || a.sort - b.sort || a.receiptId.localeCompare(b.receiptId));
   const days = [];

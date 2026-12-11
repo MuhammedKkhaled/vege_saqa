@@ -140,7 +140,7 @@ button { cursor: pointer; }
 
 .wall {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(360px, 1fr));
   gap: 16px;
 }
 
@@ -148,7 +148,8 @@ button { cursor: pointer; }
   background: linear-gradient(#f7fbfb, var(--steel));
   border: 3px solid var(--steel-line);
   border-radius: 12px 12px 8px 8px;
-  padding: 12px;
+  padding: 18px;
+  min-height: 280px;
   box-shadow: inset 0 0 0 7px #d7e6ea;
 }
 
@@ -196,9 +197,11 @@ button { cursor: pointer; }
 .fridge footer {
   display: flex;
   justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
   gap: 8px;
   font-size: 14px;
-  margin-top: 8px;
+  margin-top: 12px;
 }
 
 .settings, .sheet, .day-chit, .truck-block {
@@ -220,6 +223,35 @@ label {
   gap: 4px;
   font-size: 15px;
 }
+
+.trader-field { position: relative; }
+
+.trader-suggest {
+  position: absolute;
+  z-index: 4;
+  inset-inline: 0;
+  top: 100%;
+  margin: 0;
+  padding: 4px;
+  list-style: none;
+  background: var(--sheet);
+  border: 1px solid var(--steel-line);
+  border-radius: 4px;
+  max-height: 220px;
+  overflow: auto;
+}
+
+.trader-suggest button {
+  display: block;
+  width: 100%;
+  text-align: start;
+  background: transparent;
+  border: 0;
+  min-height: 40px;
+  padding: 8px 10px;
+}
+
+.trader-suggest button:hover { background: var(--steel); }
 
 input, select {
   background: #fff;
@@ -385,6 +417,16 @@ a.btn { display: inline-flex; align-items: center; text-decoration: none; }
 
 .lot-list li { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
 
+.expense-value {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.print-only { display: none; }
+
 .fridge-name, .rename {
   display: flex;
   flex-wrap: wrap;
@@ -453,6 +495,7 @@ a.btn { display: inline-flex; align-items: center; text-decoration: none; }
 
 @media (max-width: 560px) {
   .grid-3, .grid-2, .check, .shelf-inputs { grid-template-columns: 1fr; }
+  .wall { grid-template-columns: 1fr; }
   #screen { width: min(100% - 20px, 1120px); }
 }
 
@@ -484,6 +527,7 @@ a.btn { display: inline-flex; align-items: center; text-decoration: none; }
 @media print {
   body { background: #fff; }
   .sign, .no-print, .modal-back { display: none !important; }
+  .print-only { display: inline !important; }
   #app { display: block !important; }
   #screen { width: auto; margin: 12px; }
   .table-frame { overflow: visible; border-color: #000; }
