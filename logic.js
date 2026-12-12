@@ -322,6 +322,61 @@ export function updateReceiptKg(state, receiptId, kg) {
   inbound.kg = next;
 }
 
+export function updateReceipt(state, receiptId, input) {
+  const receipt = state.receipts.find((item) => item.id === receiptId);
+  if (!receipt || receipt.sourceReceiptId) fail("الدبل مش موجود");
+  if (!isIsoDate(input.date)) fail("تاريخ الاستلام غير صالح");
+  const land = landById(state, input.landId);
+  if (!land) fail("اختَر الأرض من الموردين");
+  const driver = (input.driver ?? "").trim();
+  if (driver.length > 80) fail("اسم السواق طويل");
+  const fridge = state.fridges.find((item) => item.id === input.fridgeId);
+  if (!fridge) fail("اختَر التلاجة");
+  const doublesTenths = integer(input.doublesTenths, "عدد الدبل");
+  if (doublesTenths < 1 || doublesTenths > FRIDGE_DOUBLE_TENTHS) fail("الدبل من 0.1 إلى 2");
+  const kg = integer(input.kg, "الوزن");
+  if (kg < 1) fail("اكتب وزن الدبل");
+  const pricePerKgPiasters = integer(input.pricePerKgPiasters, "سعر الاستلام");
+  if (pricePerKgPiasters < 0) fail("سعر الاستلام لا يكون بالسالب");
+  let gone = 0;
+  for (const movement of state.movements) {
+    if (movement.dir === "out" && movement.receiptId === receipt.id) gone += movement.kg;
+    if (movement.dir === "shift" && movement.fromReceiptId === receipt.id) gone += movement.kg;
+  }
+  if (kg < gone) fail(`الوزن أقل من اللي خرج من التلاجة. الخارج ${gone} كيلو`);
+  const incoming = doublesTenths * THOUSANDTHS_PER_TENTH;
+  let used = 0;
+  for (const other of state.receipts) {
+    if (other.fridgeId !== fridge.id || other.id === receipt.id) continue;
+    used += lotOccupiedThousandths(state, other.id);
+  }
+  if (used + incoming > FRIDGE_DOUBLE_TENTHS * THOUSANDTHS_PER_TENTH) {
+    fail(`${fridge.name} مش هتسَع الدبل ده. أقصى حاجة 2 دبل`);
+  }
+  const landChanged = receipt.landId !== land.id;
+  receipt.date = input.date;
+  receipt.landId = land.id;
+  receipt.driver = driver;
+  receipt.fridgeId = fridge.id;
+  receipt.doublesTenths = doublesTenths;
+  receipt.doublesThousandths = incoming;
+  receipt.kg = kg;
+  receipt.pricePerKgPiasters = pricePerKgPiasters;
+  for (const movement of state.movements) {
+    if (movement.receiptId === receipt.id && movement.dir === "in") {
+      movement.date = receipt.date;
+      movement.fridgeId = fridge.id;
+      movement.kg = kg;
+      movement.doublesTenths = doublesTenths;
+    } else if (movement.receiptId === receipt.id && movement.dir === "out") {
+      movement.fridgeId = fridge.id;
+    } else if (movement.dir === "shift" && movement.fromReceiptId === receipt.id) {
+      movement.fromFridgeId = fridge.id;
+    }
+  }
+  if (landChanged) assignDablNumbers(state);
+}
+
 function lotSpent(balance) {
   if (balance.kg <= 0 && balance.thousandths <= 0) return false;
   if (balance.kg <= 0 || balance.thousandths <= 0) return true;
@@ -462,6 +517,7 @@ export function postReceipt(state, input) {
     pricePerKgPiasters,
     note,
     dablNo: nextDablNo(state, land.id),
+    receiveBatchId: typeof input.receiveBatchId === "string" ? input.receiveBatchId.trim().slice(0, 80) : "",
   };
   state.receipts.push(receipt);
   state.movements.push({
@@ -671,7 +727,6 @@ function cleanLines(state, rows, exceptSaleId) {
     if (netKg === 0 && qayemKg === 0) continue;
     if (netKg < 0 || qayemKg < 0) fail("الوزن لا يكون بالسالب");
     if (qayemKg < 1) fail("القايم لازم يكون كيلو على الأقل");
-    if (netKg < 1) fail("الصافي لازم يكون كيلو على الأقل");
     if (netKg > qayemKg) fail("الصافي أكبر من القايم");
     const receipt = state.receipts.find((item) => item.id === row.receiptId);
     if (!receipt) fail("الدبل مش موجود");
@@ -684,6 +739,7 @@ function cleanLines(state, rows, exceptSaleId) {
     clean.push({ receiptId: receipt.id, netKg, qayemKg });
   }
   if (clean.length === 0) fail("اكتب وزن الصافي");
+  if (clean.reduce((sum, line) => sum + line.netKg, 0) < 1) fail("الصافي لازم يكون كيلو على الأقل");
   return clean;
 }
 
@@ -1060,26 +1116,54 @@ export function landStory(state, landId) {
   const originals = state.receipts
     .filter((receipt) => receipt.landId === landId && !receipt.sourceReceiptId)
     .sort((a, b) => a.date.localeCompare(b.date) || (a.dablNo || 0) - (b.dablNo || 0));
-  const loads = originals.map((receipt) => {
-    const ids = new Set(state.receipts.filter((item) => receiptRoot(state, item)?.id === receipt.id).map((item) => item.id));
-    const fridge = state.fridges.find((item) => item.id === receipt.fridgeId);
-    const expenses = state.expenses
-      .filter((expense) => ids.has(expense.receiptId))
-      .map((expense) => ({ kind: expense.kind, date: expense.date, amountPiasters: expense.amountPiasters }))
-      .sort((a, b) => a.date.localeCompare(b.date) || a.kind.localeCompare(b.kind));
-    return {
-      receiptId: receipt.id,
-      date: receipt.date,
-      dablNo: receipt.dablNo,
-      doublesThousandths: receiptDoubles(receipt),
-      kg: receipt.kg,
-      pricePerKgPiasters: receipt.pricePerKgPiasters,
-      fridgeName: fridge ? fridge.name : "",
-      driver: receipt.driver || "",
-      expenses,
-    };
-  });
-  return { landId: land.id, name: land.name, size: land.size || "", count: loads.length, loads };
+  const loads = [];
+  const seen = new Set();
+  for (const receipt of originals) {
+    if (seen.has(receipt.id)) continue;
+    const batch = receipt.receiveBatchId || "";
+    const mates = batch
+      ? originals.filter((item) => item.receiveBatchId === batch)
+      : [receipt];
+    mates.forEach((item) => seen.add(item.id));
+    const parts = mates.map((item) => loadPart(state, item));
+    const first = parts[0];
+    const sameFridge = parts.every((part) => part.fridgeName === first.fridgeName);
+    const samePrice = parts.every((part) => part.pricePerKgPiasters === first.pricePerKgPiasters);
+    loads.push({
+      receiptId: first.receiptId,
+      date: first.date,
+      dablNo: first.dablNo,
+      dablNos: parts.map((part) => part.dablNo),
+      parts,
+      doublesThousandths: parts.reduce((sum, part) => sum + part.doublesThousandths, 0),
+      kg: parts.reduce((sum, part) => sum + part.kg, 0),
+      pricePerKgPiasters: samePrice ? first.pricePerKgPiasters : null,
+      fridgeName: sameFridge ? first.fridgeName : parts.map((part) => part.fridgeName).filter(Boolean).join(" · "),
+      driver: first.driver,
+      expenses: parts.flatMap((part) => part.expenses).sort((a, b) => a.date.localeCompare(b.date) || a.kind.localeCompare(b.kind)),
+    });
+  }
+  return { landId: land.id, name: land.name, size: land.size || "", count: originals.length, loads };
+}
+
+function loadPart(state, receipt) {
+  const ids = new Set(state.receipts.filter((item) => receiptRoot(state, item)?.id === receipt.id).map((item) => item.id));
+  const fridge = state.fridges.find((item) => item.id === receipt.fridgeId);
+  const expenses = state.expenses
+    .filter((expense) => ids.has(expense.receiptId))
+    .map((expense) => ({ kind: expense.kind, date: expense.date, amountPiasters: expense.amountPiasters }))
+    .sort((a, b) => a.date.localeCompare(b.date) || a.kind.localeCompare(b.kind));
+  return {
+    receiptId: receipt.id,
+    date: receipt.date,
+    dablNo: receipt.dablNo,
+    doublesThousandths: receiptDoubles(receipt),
+    kg: receipt.kg,
+    pricePerKgPiasters: receipt.pricePerKgPiasters,
+    fridgeName: fridge ? fridge.name : "",
+    driver: receipt.driver || "",
+    expenses,
+  };
 }
 
 export function fridgeStory(state, fridgeId) {
