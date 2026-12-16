@@ -29,6 +29,7 @@ import {
   postPayment,
   postReceipt,
   postSale,
+  postSplitReceipt,
   postTransfer,
   receiptExpenseDays,
   renameFridge,
@@ -240,18 +241,29 @@ function compareLots(a, b) {
   return landA.localeCompare(landB, "ar") || (a.dablNo || 0) - (b.dablNo || 0);
 }
 
+function isSplitPart(receipt) {
+  if (!receipt || typeof receipt !== "object") return false;
+  if (receipt.splitRootId) return true;
+  return state.receipts.some((item) => item.splitRootId === receipt.id);
+}
+
+function dablNumberName(receipt) {
+  const no = Number.isInteger(receipt) ? receipt : receipt?.dablNo;
+  if (!Number.isInteger(no) || no <= 0) return "دبل";
+  const split = !Number.isInteger(receipt) && isSplitPart(receipt);
+  return split ? `جزء من دبل رقم ${num(no)}` : `دبل ${num(no)}`;
+}
+
 function lotParts(receipt) {
   const fridge = state.fridges.find((item) => item.id === receipt?.fridgeId);
   const land = landById(state, receipt?.landId);
-  const no = Number.isInteger(receipt?.dablNo) && receipt.dablNo > 0 ? `دبل ${num(receipt.dablNo)}` : "دبل";
-  return { fridge: fridge?.name || "تلاجة", land: land?.name || "أرض", dabl: no };
+  return { fridge: fridge?.name || "تلاجة", land: land?.name || "أرض", dabl: dablNumberName(receipt) };
 }
 
 function groupTitle(receipts) {
   const parts = lotParts(receipts[0]);
-  const nums = [...new Set(receipts.map((receipt) => receipt.dablNo).filter((item) => item > 0))].sort((a, b) => a - b);
-  const dabl = nums.length ? `دبل ${nums.map((item) => num(item)).join(" + ")}` : parts.dabl;
-  return `${parts.fridge} · ${parts.land} · ${dabl}`;
+  const labels = [...new Set(receipts.map((receipt) => dablNumberName(receipt)))];
+  return `${parts.fridge} · ${parts.land} · ${labels.join(" + ")}`;
 }
 
 function sellLotTitle(receipt) {
@@ -267,8 +279,8 @@ function combinedDablLabel(receipts) {
   }
   return [...groups.values()].map((list) => {
     const parts = lotParts(list[0]);
-    const nums = [...new Set(list.map((item) => item.dablNo).filter((item) => item > 0))].sort((a, b) => a - b);
-    const dabl = nums.length ? `دبل ${nums.map((item) => num(item)).join(" + ")}` : parts.dabl;
+    const labels = [...new Set(list.map((item) => dablNumberName(item)))];
+    const dabl = labels.length ? labels.join(" + ") : parts.dabl;
     return parts.land ? `${dabl} أرض ${parts.land}` : dabl;
   }).join("، ");
 }
@@ -289,11 +301,18 @@ function sellGroups() {
 }
 
 function dablLabel(receipt) {
-  const no = Number.isInteger(receipt) ? receipt : receipt?.dablNo;
-  const base = Number.isInteger(no) && no > 0 ? `دبل ${num(no)}` : "دبل";
+  const base = dablNumberName(receipt);
   if (Number.isInteger(receipt) || !receipt?.landId) return base;
   const land = landById(state, receipt.landId);
   return land?.name ? `${base} أرض ${land.name}` : base;
+}
+
+function historyDabl(event) {
+  const no = event?.dablNo;
+  const name = Number.isInteger(no) && no > 0
+    ? `${event.splitPart ? "جزء من دبل رقم" : "دبل"} ${num(no)}`
+    : "دبل";
+  return event?.land ? `${name} أرض ${event.land}` : name;
 }
 
 function lotCaption(landId) {
@@ -414,27 +433,27 @@ function renderHistory() {
   const cards = days.map((day) => {
     const events = day.events.map((event) => {
       if (event.kind === "in") {
-        return `<li><span>داخل ${esc(dablLabel(event.dablNo))} أرض ${esc(event.land)} · ${esc(formatThousandths(event.doublesThousandths))} دبل</span><span>${esc(weightText(event.kg))}</span></li>`;
+        return `<li><span>داخل ${esc(historyDabl(event))} · ${esc(formatThousandths(event.doublesThousandths))} دبل</span><span>${esc(weightText(event.kg))}</span></li>`;
       }
       if (event.kind === "shift-out") {
-        return `<li><span>ترحيل ${esc(dablLabel(event.dablNo))} أرض ${esc(event.land)} إلى ${esc(event.otherName)} · ${esc(formatThousandths(event.doublesThousandths))} دبل</span><span>${esc(weightText(event.kg))}</span></li>`;
+        return `<li><span>ترحيل ${esc(historyDabl(event))} إلى ${esc(event.otherName)} · ${esc(formatThousandths(event.doublesThousandths))} دبل</span><span>${esc(weightText(event.kg))}</span></li>`;
       }
       if (event.kind === "shift-in") {
-        return `<li><span>ترحيل ${esc(dablLabel(event.dablNo))} أرض ${esc(event.land)} من ${esc(event.otherName)} · ${esc(formatThousandths(event.doublesThousandths))} دبل</span><span>${esc(weightText(event.kg))}</span></li>`;
+        return `<li><span>ترحيل ${esc(historyDabl(event))} من ${esc(event.otherName)} · ${esc(formatThousandths(event.doublesThousandths))} دبل</span><span>${esc(weightText(event.kg))}</span></li>`;
       }
       if (event.kind === "loose") {
-        return `<li><span>بيعة فرط من ${esc(dablLabel(event.dablNo))} أرض ${esc(event.land)} · ${esc(weightText(event.kg))}</span><span>${egp(event.totalPiasters)}</span></li>`;
+        return `<li><span>بيعة فرط من ${esc(historyDabl(event))} · ${esc(weightText(event.kg))}</span><span>${egp(event.totalPiasters)}</span></li>`;
       }
       if (event.kind === "clear") {
-        return `<li><span>تصفير ${esc(dablLabel(event.dablNo))} أرض ${esc(event.land)} · ${esc(formatThousandths(event.doublesThousandths || 0))} دبل</span><span>${esc(weightText(event.kg))}</span></li>`;
+        return `<li><span>تصفير ${esc(historyDabl(event))} · ${esc(formatThousandths(event.doublesThousandths || 0))} دبل</span><span>${esc(weightText(event.kg))}</span></li>`;
       }
       if (event.kind === "finish") {
         const left = event.kg ? ` · ${esc(weightText(event.kg))}` : "";
-        return `<li><span>خلص ${esc(dablLabel(event.dablNo))} أرض ${esc(event.land)} واتشال من التلاجة${left}</span><span></span></li>`;
+        return `<li><span>خلص ${esc(historyDabl(event))} واتشال من التلاجة${left}</span><span></span></li>`;
       }
-      return `<li><span>خارج من ${esc(dablLabel(event.dablNo))} أرض ${esc(event.land)} ل${esc(event.traderName)} · صافي ${esc(weightText(event.netKg))}</span><span></span></li>`;
+      return `<li><span>خارج من ${esc(historyDabl(event))} ل${esc(event.traderName)} · صافي ${esc(weightText(event.netKg))}</span><span></span></li>`;
     }).join("");
-    const lands = day.lands.map((land) => `${esc(dablLabel(land.dablNo))} أرض ${esc(land.land)} ${esc(doublesText(land.thousandths))} دبل، ${esc(weightText(land.kg))}`).join(" · ");
+    const lands = day.lands.map((land) => `${esc(historyDabl(land))} ${esc(doublesText(land.thousandths))} دبل، ${esc(weightText(land.kg))}`).join(" · ");
     return `<article class="day-chit">
       <h3>${esc(formatDate(day.date))}</h3>
       <ul>${events}</ul>
@@ -489,9 +508,12 @@ function renderLandHistory() {
       : `<li><span>مفيش مصاريف متسجلة</span><span></span></li>`;
     const driver = load.driver ? ` · السواق ${esc(load.driver)}` : "";
     const grouped = load.parts.length > 1;
-    const title = grouped
-      ? `دبل ${load.dablNos.map((item) => num(item)).join(" + ")} أرض ${story.name}`
-      : `دبل ${num(load.dablNo)} أرض ${story.name}`;
+    const split = grouped && new Set(load.dablNos).size === 1;
+    const title = split
+      ? `جزء من دبل رقم ${num(load.dablNo)} أرض ${story.name}`
+      : grouped
+        ? `دبل ${load.dablNos.map((item) => num(item)).join(" + ")} أرض ${story.name}`
+        : `دبل ${num(load.dablNo)} أرض ${story.name}`;
     const weightLine = (part) => {
       const tons = Math.floor(part.kg / 1000);
       const kilos = part.kg % 1000;
@@ -505,14 +527,17 @@ function renderLandHistory() {
         <button type="button" class="btn secondary tiny" data-close-land-weight>إلغاء</button>
       </form>`;
     };
-    const weights = grouped
+    const weights = split
+      ? `${load.parts.map((part) => `<p class="expense-value"><span>${esc(part.fridgeName)}</span><span>${weightLine(part)}</span></p>`).join("")}
+         <p class="expense-value"><span>مجموع الوزن</span><strong>${esc(weightText(load.kg))}</strong></p>`
+      : grouped
       ? `${load.parts.map((part) => `<p class="expense-value"><span>دبل ${esc(num(part.dablNo))}</span><span>${weightLine(part)} · ${egp(part.kg * part.pricePerKgPiasters)}</span></p>`).join("")}
          <p class="expense-value"><span>مجموع الوزن</span><strong>${esc(weightText(load.kg))}</strong></p>
          <p class="expense-value"><span>مجموع الاستلام</span><strong>${egp(load.parts.reduce((sum, part) => sum + part.kg * part.pricePerKgPiasters, 0))}</strong></p>`
       : `<p class="expense-value"><span>الوزنة اللي نازلة</span><span>${weightLine(load.parts[0])}</span></p>`;
     const price = load.pricePerKgPiasters == null ? "" : `<p>استلام الكيلو ${egp(load.pricePerKgPiasters)}</p>`;
-    const actions = load.parts.map((part) => `<button type="button" class="btn secondary tiny" data-receipt-invoice="${part.receiptId}">فاتورة ${grouped ? `دبل ${esc(num(part.dablNo))}` : "الاستلام"}</button>
-      <button type="button" class="btn secondary tiny" data-edit-receipt="${part.receiptId}">تعديل ${grouped ? `دبل ${esc(num(part.dablNo))}` : "الاستلام"}</button>`).join("");
+    const actions = load.parts.map((part) => `<button type="button" class="btn secondary tiny" data-receipt-invoice="${part.receiptId}">فاتورة ${split ? "الجزء" : grouped ? `دبل ${esc(num(part.dablNo))}` : "الاستلام"}</button>
+      <button type="button" class="btn secondary tiny" data-edit-receipt="${part.receiptId}">تعديل ${split ? "الجزء" : grouped ? `دبل ${esc(num(part.dablNo))}` : "الاستلام"}</button>`).join("");
     return `<article class="day-chit">
       <h3>${esc(title)}</h3>
       <p class="help">${esc(formatDate(load.date))} · ${esc(load.fridgeName)} · ${esc(formatThousandths(load.doublesThousandths))} دبل${driver}</p>
@@ -543,7 +568,7 @@ function renderReceiveForm() {
   }).join("");
   return `${renderFlash()}
     <h2>استلام دبل</h2>
-    <p class="lead">اختَر الأرض من الموردين، واكتب عدد الدبل ووزنه. التلاجة ما تاخدش أكتر من 2 دبل.</p>
+    <p class="lead">اختَر الأرض من الموردين، واكتب عدد الدبل ووزنه. التلاجة ما تاخدش أكتر من 2 دبل. لو الدبل هيتقسم، اكتب كيلو كل تلاجة من زرار التقسيم.</p>
     <form id="receive-form">
       <div class="grid-3">
         <label>التاريخ<input name="date" type="date" required value="${todayIso()}"></label>
@@ -558,6 +583,7 @@ function renderReceiveForm() {
         <label>سعر الاستلام للكيلو<input name="price" inputmode="decimal" required placeholder="0"></label>
         <label>التلاجة<select name="fridgeId" required>${options}</select></label>
       </div>
+      <p><button type="button" class="btn secondary" data-split-receive>قسّم الدبل على تلاجات</button></p>
       <p id="receive-meter" class="meter"></p>
       <section class="sheet">
         <h3>حساب العربية</h3>
@@ -568,6 +594,28 @@ function renderReceiveForm() {
       </section>
       <p><button class="btn" type="submit">سجّل الاستلام</button></p>
     </form>`;
+}
+
+function renderSplitReceiveModal(totalKg) {
+  const rows = state.fridges.map((fridge) => {
+    const load = doublesText(fridgeLoadThousandths(state, fridge.id));
+    return `<label>${esc(fridge.name)} · ${esc(load)} من 2
+      <input data-split-kg data-fridge="${fridge.id}" inputmode="numeric" placeholder="الكيلو">
+    </label>`;
+  }).join("");
+  return `<div class="modal-back" id="split-receive-modal">
+    <form id="split-receive-form" class="sheet modal">
+      <div class="wall-summary">
+        <h3>تقسيم الدبل</h3>
+        <button type="button" class="btn secondary" data-close-split>إغلاق</button>
+      </div>
+      <p class="form-error flash error" hidden></p>
+      <p class="help">الدبل واحد. اكتب كام كيلو في كل تلاجة. المجموع لازم يبقى ${esc(weightText(totalKg))}.</p>
+      <div class="grid-2">${rows}</div>
+      <p id="split-meter" class="meter"></p>
+      <p><button class="btn" type="submit">سجّل التقسيم</button></p>
+    </form>
+  </div>`;
 }
 
 function renderReceiptInvoice() {
@@ -1687,6 +1735,80 @@ function updateReceiveMeter() {
   else if (tenths === 20) meter.textContent += " هيتسجلوا دبلين، كل واحد لوحده، والوزن يتقسم عليهم.";
 }
 
+function receiveTotalKg(form) {
+  const tons = tonsToKg(form?.tons?.value);
+  const kilos = kilosToKg(form?.kilos?.value);
+  if (tons == null || kilos == null) return null;
+  return tons + kilos;
+}
+
+function readSplitParts(form) {
+  const parts = [];
+  for (const input of form.querySelectorAll("[data-split-kg]")) {
+    const kg = kilosToKg(input.value);
+    if (kg == null) return null;
+    if (kg === 0) continue;
+    parts.push({ fridgeId: input.dataset.fridge, kg });
+  }
+  return parts;
+}
+
+function updateSplitMeter() {
+  const form = document.querySelector("#split-receive-form");
+  const meter = document.querySelector("#split-meter");
+  const receive = document.querySelector("#receive-form");
+  if (!form || !meter || !receive) return;
+  const total = receiveTotalKg(receive);
+  const parts = readSplitParts(form);
+  if (total == null || parts == null) {
+    meter.className = "meter bad";
+    meter.textContent = "الكيلو مش مفهوم.";
+    return;
+  }
+  const sum = parts.reduce((totalKg, part) => totalKg + part.kg, 0);
+  const ok = parts.length >= 2 && sum === total;
+  meter.className = `meter ${ok ? "good" : "bad"}`;
+  meter.textContent = ok
+    ? `المجموع ${weightText(sum)}، زي وزن الاستلام. الدبل واحد ومتقسم على ${num(parts.length)} تلاجات.`
+    : `المجموع ${weightText(sum)} من ${weightText(total)}.`;
+}
+
+function onSplitReceive(receive, form) {
+  const expenses = expenseFromForm(receive);
+  if (expenses.some((expense) => expense.amount == null)) throw exposed("مبلغ المصروف مش مفهوم");
+  const tenths = doublesToTenths(receive.doubles.value);
+  const total = receiveTotalKg(receive);
+  const price = poundsToPiasters(receive.price.value);
+  const parts = readSplitParts(form);
+  if (tenths == null) throw exposed("عدد الدبل مش مفهوم. مثال 1 أو 1.5");
+  if (total == null || parts == null) throw exposed("الكيلو مش مفهوم");
+  if (price == null || price < 0) throw exposed("سعر الاستلام مش مفهوم");
+  if (!receive.landId.value) throw exposed("اختَر الأرض من الموردين");
+  if (parts.length < 2) throw exposed("اكتب كيلو في تلاجتين على الأقل");
+  const sum = parts.reduce((totalKg, part) => totalKg + part.kg, 0);
+  if (sum !== total) throw exposed(`مجموع الكيلو ${weightText(sum)}، ووزن الاستلام ${weightText(total)}`);
+  const entered = expenses.filter((expense) => expense.amount > 0).map((expense) => ({
+    kind: expense.kind,
+    date: expense.date,
+    amountPiasters: expense.amount,
+  }));
+  const ids = postSplitReceipt(state, {
+    date: receive.date.value,
+    landId: receive.landId.value,
+    driver: receive.driver.value,
+    doublesTenths: tenths,
+    pricePerKgPiasters: price,
+    expenses: entered,
+    parts,
+  });
+  save();
+  document.querySelector("#split-receive-modal")?.remove();
+  const made = ids.map((id) => state.receipts.find((item) => item.id === id));
+  receiptInvoiceId = null;
+  view = "fridges";
+  setFlash("ok", `${dablNumberName(made[0])} اتسجل دبل واحد، والكيلو اتقسم على ${made.map((item) => state.fridges.find((fridge) => fridge.id === item.fridgeId)?.name || "تلاجة").join(" و ")}.`);
+}
+
 function splitNet(ids, netKg) {
   let left = netKg;
   const lines = [];
@@ -1970,6 +2092,29 @@ function render() {
 document.addEventListener("click", (event) => {
   if (event.target.closest("#undo-step")) {
     undoLast();
+    return;
+  }
+  if (event.target.closest("[data-split-receive]")) {
+    const receive = document.querySelector("#receive-form");
+    const total = receiveTotalKg(receive);
+    const tenths = doublesToTenths(receive?.doubles?.value);
+    const meter = document.querySelector("#receive-meter");
+    if (!receive || tenths == null || total == null || total < 2 || !receive.landId.value) {
+      if (meter) {
+        meter.className = "meter bad";
+        meter.textContent = "اكتب الأرض وعدد الدبل والوزن قبل التقسيم.";
+      }
+      return;
+    }
+    if (!document.querySelector("#split-receive-modal")) {
+      document.querySelector("#screen").insertAdjacentHTML("beforeend", renderSplitReceiveModal(total));
+      updateSplitMeter();
+      document.querySelector("#split-receive-form [data-split-kg]")?.focus();
+    }
+    return;
+  }
+  if (event.target.closest("[data-close-split]")) {
+    document.querySelector("#split-receive-modal")?.remove();
     return;
   }
   if (event.target.closest("[data-new-trader]")) {
@@ -2329,6 +2474,7 @@ function persistDayCommission() {
 }
 
 document.addEventListener("input", (event) => {
+  if (event.target.closest("#split-receive-form")) updateSplitMeter();
   if (event.target.closest("#receive-form")) updateReceiveMeter();
   if (event.target.closest("#sell-form")) updateSellMeter();
   if (event.target.closest("#loose-form")) updateLooseMeter();
@@ -2491,6 +2637,13 @@ document.addEventListener("submit", (event) => {
       addLand(state, { supplierId: form.dataset.supplier, name: form.name.value, size: form.size.value });
       save();
       setFlash("ok", "الأرض اتضافت للمورد.");
+      render();
+      return;
+    }
+    if (form.id === "split-receive-form") {
+      const receive = document.querySelector("#receive-form");
+      if (!receive) throw exposed("الاستلام مش مفتوح");
+      onSplitReceive(receive, form);
       render();
       return;
     }

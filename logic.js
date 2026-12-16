@@ -5,6 +5,7 @@
  * على الأكثر، والدبل الواحد يتوزن كل مرة بالكيلو.
  * الوزن الصحيح بالكيلو. الفلوس بالقرش (1 جنيه = 100 قرش) من غير float.
  * الصافي هو الكيلو الخارج من التلاجة، والفلوس عليه. مفيش قايم ومفيش فرق عصاية.
+ * استلام الدبل ممكن يتقسم على أكتر من تلاجة. الكيلو لكل تلاجة، ومجموع الحصص دبل واحد.
  * الكاش مدفوع، والأجل دين.
  * بيعة الفرط موز آخر الدبل. الكيلو يخرج من الدبل. اللي يتسجل على البياع = الكيلو × سعر الكيلو. الصناديق مش بتتحط عليه.
  * رقم الدبل يتحدد على الأرض: أول دبل من الأرض دبل 1، والتاني دبل 2. نفس الرقم يتكرر لأرض تانية.
@@ -112,7 +113,7 @@ export function migrateState(state) {
 
 function assignDablNumbers(state) {
   const originals = [...(state.receipts || [])]
-    .filter((receipt) => !receipt.sourceReceiptId)
+    .filter((receipt) => !receipt.sourceReceiptId && !receipt.splitRootId)
     .sort((a, b) => a.date.localeCompare(b.date) || String(a.id).localeCompare(String(b.id)));
   const counters = new Map();
   for (const receipt of originals) {
@@ -129,6 +130,11 @@ function assignDablNumbers(state) {
   };
   for (const receipt of state.receipts || []) {
     if (receipt.sourceReceiptId) receipt.dablNo = rootNo(receipt);
+  }
+  for (const receipt of state.receipts || []) {
+    if (!receipt.splitRootId) continue;
+    const root = byId.get(receipt.splitRootId);
+    if (root?.dablNo) receipt.dablNo = root.dablNo;
   }
 }
 
@@ -550,6 +556,97 @@ export function postReceipt(state, input) {
     state.expenses.push({ id: uid(), receiptId, ...expense });
   }
   return receiptId;
+}
+
+function shareThousandths(total, kilos) {
+  const weight = kilos.reduce((sum, kg) => sum + kg, 0);
+  const raw = kilos.map((kg) => (total * kg) / weight);
+  const shares = raw.map((value) => Math.floor(value));
+  let left = total - shares.reduce((sum, value) => sum + value, 0);
+  const order = raw
+    .map((value, index) => ({ index, rest: value - shares[index] }))
+    .sort((a, b) => b.rest - a.rest || a.index - b.index);
+  for (const item of order) {
+    if (left <= 0) break;
+    shares[item.index] += 1;
+    left -= 1;
+  }
+  return shares;
+}
+
+export function postSplitReceipt(state, input) {
+  if (!isIsoDate(input.date)) fail("تاريخ الاستلام غير صالح");
+  const land = landById(state, input.landId);
+  if (!land) fail("اختَر الأرض من الموردين");
+  const driver = (input.driver ?? "").trim();
+  if (driver.length > 80) fail("اسم السواق طويل");
+  const doublesTenths = integer(input.doublesTenths, "عدد الدبل");
+  if (doublesTenths < 1 || doublesTenths > FRIDGE_DOUBLE_TENTHS) fail("الدبل من 0.1 إلى 2");
+  const pricePerKgPiasters = integer(input.pricePerKgPiasters, "سعر الاستلام");
+  if (pricePerKgPiasters < 0) fail("سعر الاستلام لا يكون بالسالب");
+  if (!Array.isArray(input.parts) || input.parts.length < 2) fail("قسّم الدبل على تلاجتين على الأقل");
+  const seen = new Set();
+  const clean = [];
+  for (const part of input.parts) {
+    const fridge = state.fridges.find((item) => item.id === part.fridgeId);
+    if (!fridge) fail("اختَر التلاجة");
+    if (seen.has(fridge.id)) fail("التلاجة متكررة في التقسيم");
+    seen.add(fridge.id);
+    const kg = integer(part.kg, "الكيلو");
+    if (kg < 1) fail("اكتب كيلو كل تلاجة");
+    clean.push({ fridge, kg });
+  }
+  const totalThousandths = doublesTenths * THOUSANDTHS_PER_TENTH;
+  const shares = shareThousandths(totalThousandths, clean.map((part) => part.kg));
+  clean.forEach((part, index) => {
+    part.thousandths = shares[index];
+  });
+  for (const part of clean) {
+    if (Math.round(part.thousandths / THOUSANDTHS_PER_TENTH) < 1) {
+      fail(`حصة ${part.fridge.name} أقل من عشر الدبل. زود الكيلو بتاعها.`);
+    }
+    const used = fridgeLoadThousandths(state, part.fridge.id);
+    if (used + part.thousandths > FRIDGE_DOUBLE_TENTHS * THOUSANDTHS_PER_TENTH) {
+      fail(`${part.fridge.name} مش هتسَع الجزء ده. أقصى حاجة 2 دبل`);
+    }
+  }
+  const dablNo = nextDablNo(state, land.id);
+  const batch = uid();
+  const expenses = (input.expenses ?? []).map(assertExpense).filter(Boolean);
+  const ids = [];
+  clean.forEach((part, index) => {
+    const receiptId = uid();
+    const rootId = index === 0 ? "" : ids[0];
+    state.receipts.push({
+      id: receiptId,
+      date: input.date,
+      landId: land.id,
+      driver,
+      fridgeId: part.fridge.id,
+      doublesTenths: Math.max(1, Math.round(part.thousandths / THOUSANDTHS_PER_TENTH)),
+      doublesThousandths: part.thousandths,
+      kg: part.kg,
+      pricePerKgPiasters,
+      note: "",
+      dablNo,
+      receiveBatchId: batch,
+      splitRootId: rootId,
+    });
+    state.movements.push({
+      id: uid(),
+      dir: "in",
+      date: input.date,
+      fridgeId: part.fridge.id,
+      receiptId,
+      kg: part.kg,
+      doublesTenths: Math.max(1, Math.round(part.thousandths / THOUSANDTHS_PER_TENTH)),
+    });
+    if (index === 0) {
+      for (const expense of expenses) state.expenses.push({ id: uid(), receiptId, ...expense });
+    }
+    ids.push(receiptId);
+  });
+  return ids;
 }
 
 export function postTransfer(state, input) {
@@ -1148,7 +1245,7 @@ export function landStory(state, landId) {
       expenses: parts.flatMap((part) => part.expenses).sort((a, b) => a.date.localeCompare(b.date) || a.kind.localeCompare(b.kind)),
     });
   }
-  return { landId: land.id, name: land.name, size: land.size || "", count: originals.length, loads };
+  return { landId: land.id, name: land.name, size: land.size || "", count: new Set(originals.map((receipt) => receipt.dablNo).filter((no) => no > 0)).size, loads };
 }
 
 function loadPart(state, receipt) {
@@ -1171,6 +1268,12 @@ function loadPart(state, receipt) {
   };
 }
 
+function splitReceipt(state, receipt) {
+  if (!receipt) return false;
+  if (receipt.splitRootId) return true;
+  return state.receipts.some((item) => item.splitRootId === receipt.id);
+}
+
 export function fridgeStory(state, fridgeId) {
   const fridge = state.fridges.find((item) => item.id === fridgeId);
   if (!fridge) return [];
@@ -1184,6 +1287,7 @@ export function fridgeStory(state, fridgeId) {
       receiptId: receipt.id,
       land: landTitle(state, receipt.landId),
       dablNo: receipt.dablNo,
+      splitPart: splitReceipt(state, receipt),
       kg: receipt.kg,
       doublesThousandths: receiptDoubles(receipt),
     });
@@ -1202,6 +1306,7 @@ export function fridgeStory(state, fridgeId) {
       receiptId,
       land: landTitle(state, movement.landId),
       dablNo: receipt?.dablNo,
+      splitPart: splitReceipt(state, receipt),
       kg: movement.kg,
       doublesThousandths: movement.doublesThousandths,
       otherName: other ? other.name : "",
@@ -1220,6 +1325,7 @@ export function fridgeStory(state, fridgeId) {
         receiptId: receipt.id,
         land: landTitle(state, receipt.landId),
         dablNo: receipt.dablNo,
+        splitPart: splitReceipt(state, receipt),
         traderName: trader ? trader.name : "",
         netKg: line.netKg,
       });
@@ -1236,6 +1342,7 @@ export function fridgeStory(state, fridgeId) {
         receiptId: receipt.id,
         land: landTitle(state, receipt.landId),
         dablNo: receipt.dablNo,
+        splitPart: splitReceipt(state, receipt),
         kg: line.kg,
         totalPiasters: line.goodsPiasters,
       });
@@ -1251,6 +1358,7 @@ export function fridgeStory(state, fridgeId) {
       receiptId: movement.receiptId,
       land: landTitle(state, receipt?.landId),
       dablNo: receipt?.dablNo,
+      splitPart: splitReceipt(state, receipt),
       kg: movement.kg,
       doublesThousandths: movement.doublesThousandths,
     });
@@ -1265,6 +1373,7 @@ export function fridgeStory(state, fridgeId) {
       receiptId: movement.receiptId,
       land: landTitle(state, receipt?.landId),
       dablNo: receipt?.dablNo,
+      splitPart: splitReceipt(state, receipt),
       kg: movement.kg,
       doublesThousandths: movement.doublesThousandths,
     });
@@ -1282,7 +1391,7 @@ export function fridgeStory(state, fridgeId) {
     day.lands = present.flatMap((receipt) => {
       const balance = lotBalance(state, receipt.id, null, day.date);
       if (balance.kg <= 0) return [];
-      return [{ land: landTitle(state, receipt.landId), dablNo: receipt.dablNo, kg: balance.kg, thousandths: balance.thousandths }];
+      return [{ land: landTitle(state, receipt.landId), dablNo: receipt.dablNo, splitPart: splitReceipt(state, receipt), kg: balance.kg, thousandths: balance.thousandths }];
     });
     day.endKg = day.lands.reduce((sum, land) => sum + land.kg, 0);
     day.endThousandths = day.lands.reduce((sum, land) => sum + land.thousandths, 0);
