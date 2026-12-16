@@ -4,9 +4,8 @@
  * الدبل وحدة الحمولة عند صاحب الدفتر، مش ميزان ثابت. التلاجة تسَع 2 دبل
  * على الأكثر، والدبل الواحد يتوزن كل مرة بالكيلو.
  * الوزن الصحيح بالكيلو. الفلوس بالقرش (1 جنيه = 100 قرش) من غير float.
- * القايم هو إجمالي الكيلو الخارج من التلاجة. الصافي هو نفس الكمية من غير العصاية.
- * الفرق = القايم − الصافي، وبيظهر في الفاتورة، ومش بيتخصم مرة تانية.
- * فلوس البياع على الصافي. الكاش مدفوع، والأجل دين.
+ * الصافي هو الكيلو الخارج من التلاجة، والفلوس عليه. مفيش قايم ومفيش فرق عصاية.
+ * الكاش مدفوع، والأجل دين.
  * بيعة الفرط موز آخر الدبل. الكيلو يخرج من الدبل. اللي يتسجل على البياع = الكيلو × سعر الكيلو. الصناديق مش بتتحط عليه.
  * رقم الدبل يتحدد على الأرض: أول دبل من الأرض دبل 1، والتاني دبل 2. نفس الرقم يتكرر لأرض تانية.
  * فاتورة اليوم لدبل واحد: بيع اليوم يتجمع حسب سعر الكيلو، والعمولة نسبة من حق البيع، والمصاريف اللي تاريخها اليوم ده تتخصم.
@@ -30,7 +29,7 @@ const THOUSANDTHS_PER_TENTH = 100;
 
 export function createState() {
   return {
-    version: 11,
+    version: 12,
     nextFridgeNo: 1,
     fridges: [],
     suppliers: [],
@@ -48,8 +47,22 @@ export function createState() {
   };
 }
 
+function dropQayem(state) {
+  for (const sale of state.sales || []) {
+    for (const line of sale.lines || []) {
+      if (!Number.isInteger(line.netKg) && Number.isInteger(line.qayemKg)) line.netKg = line.qayemKg;
+      delete line.qayemKg;
+    }
+  }
+  for (const movement of state.movements || []) {
+    if (movement.saleId && Number.isInteger(movement.netKg)) movement.kg = movement.netKg;
+    if (movement.dir === "out" && !Number.isInteger(movement.netKg)) movement.netKg = movement.kg;
+    delete movement.qayemKg;
+  }
+}
+
 export function migrateState(state) {
-  if (!state || state.version === 11) return state;
+  if (!state || state.version === 12) return state;
   if (state.version === 3) {
     for (const sale of state.sales || []) {
       if (sale.payType === "installment") sale.payType = "credit";
@@ -85,10 +98,16 @@ export function migrateState(state) {
     }
     state.version = 10;
   }
-  if (state.version !== 10) return null;
-  assignDablNumbers(state);
-  state.version = 11;
-  return state;
+  if (state.version === 10) {
+    assignDablNumbers(state);
+    state.version = 11;
+  }
+  if (state.version === 11) {
+    dropQayem(state);
+    state.version = 12;
+    return state;
+  }
+  return null;
 }
 
 function assignDablNumbers(state) {
@@ -401,7 +420,6 @@ export function releaseFinishedLots(state, date, receiptIds = null) {
       finishId: uid(),
       kg: Math.max(0, balance.kg),
       netKg: Math.max(0, balance.kg),
-      qayemKg: Math.max(0, balance.kg),
       doublesThousandths: Math.max(0, balance.thousandths),
     });
     changed = true;
@@ -451,7 +469,6 @@ export function clearFridge(state, input) {
       clearId,
       kg: lot.remainingKg,
       netKg: lot.remainingKg,
-      qayemKg: lot.remainingKg,
       doublesThousandths: lot.remainingThousandths,
     });
   }
@@ -662,7 +679,6 @@ export function postLooseSale(state, input) {
       looseSaleId: sale.id,
       kg: line.kg,
       netKg: line.kg,
-      qayemKg: line.kg,
     });
   }
   releaseFinishedLots(state, sale.date, lines.map((line) => line.receiptId));
@@ -723,20 +739,18 @@ function cleanLines(state, rows, exceptSaleId) {
   const clean = [];
   for (const row of rows) {
     const netKg = integer(row.netKg, "الصافي");
-    const qayemKg = integer(row.qayemKg ?? 0, "القايم");
-    if (netKg === 0 && qayemKg === 0) continue;
-    if (netKg < 0 || qayemKg < 0) fail("الوزن لا يكون بالسالب");
-    if (qayemKg < 1) fail("القايم لازم يكون كيلو على الأقل");
-    if (netKg > qayemKg) fail("الصافي أكبر من القايم");
+    if (netKg === 0) continue;
+    if (netKg < 0) fail("الوزن لا يكون بالسالب");
+    if (netKg < 1) fail("الصافي لازم يكون كيلو على الأقل");
     const receipt = state.receipts.find((item) => item.id === row.receiptId);
     if (!receipt) fail("الدبل مش موجود");
     if (seen.has(receipt.id)) fail("نفس الأرض متكررة في البيعة");
     seen.add(receipt.id);
     const available = lotRemainingKg(state, receipt.id, exceptSaleId);
-    if (qayemKg > available) {
-      fail(`اللي في ${landTitle(state, receipt.landId)} أقل من القايم`);
+    if (netKg > available) {
+      fail(`اللي في ${landTitle(state, receipt.landId)} أقل من الصافي`);
     }
-    clean.push({ receiptId: receipt.id, netKg, qayemKg });
+    clean.push({ receiptId: receipt.id, netKg });
   }
   if (clean.length === 0) fail("اكتب وزن الصافي");
   if (clean.reduce((sum, line) => sum + line.netKg, 0) < 1) fail("الصافي لازم يكون كيلو على الأقل");
@@ -753,9 +767,8 @@ function pushSaleMovements(state, sale) {
       fridgeId: receipt.fridgeId,
       receiptId: receipt.id,
       saleId: sale.id,
-      kg: line.qayemKg,
+      kg: line.netKg,
       netKg: line.netKg,
-      qayemKg: line.qayemKg,
     });
   }
 }
@@ -979,30 +992,22 @@ function recordSettlement(state, input) {
 
 export function weightBooks(state) {
   let inbound = 0;
-  let net = 0;
-  let qayem = 0;
   let outbound = 0;
   let shifted = 0;
   for (const movement of state.movements) {
     if (movement.dir === "in") inbound += movement.kg;
     else if (movement.dir === "shift") shifted += movement.kg;
-    else if (movement.dir === "out") {
-      outbound += movement.kg;
-      net += movement.netKg;
-      qayem += movement.qayemKg;
-    }
+    else if (movement.dir === "out") outbound += movement.kg;
   }
   const onHand = state.fridges.reduce((sum, fridge) => sum + fridgeRemainingKg(state, fridge.id), 0);
   const problems = [];
   const receiptKg = state.receipts.reduce((sum, receipt) => sum + receipt.kg, 0);
   if (inbound !== receiptKg - shifted) problems.push("أذون الاستلام لا تساوي وزن الدخول");
-  if (qayem !== outbound) problems.push("القايم لا يساوي الوزن الخارج من التلاجة");
-  if (net > qayem) problems.push("الصافي أكبر من القايم");
   if (inbound !== outbound + onHand) problems.push("الداخل لا يساوي الخارج زائد الموجود");
   for (const receipt of state.receipts) {
     if (lotRemainingKg(state, receipt.id) < 0) problems.push(`وزن ${landTitle(state, receipt.landId)} بالسالب`);
   }
-  return { ok: problems.length === 0, inbound, net, qayem, difference: qayem - net, onHand, problems };
+  return { ok: problems.length === 0, inbound, outbound, onHand, problems };
 }
 
 export function expenseDays(state) {
@@ -1217,7 +1222,6 @@ export function fridgeStory(state, fridgeId) {
         dablNo: receipt.dablNo,
         traderName: trader ? trader.name : "",
         netKg: line.netKg,
-        qayemKg: line.qayemKg,
       });
     }
   }
@@ -1355,7 +1359,7 @@ export function demoState() {
     payType: "cash",
     pricePerKgPiasters: pounds(20),
     paidNowPiasters: 0,
-    lines: [{ receiptId: duwek, netKg: 40, qayemKg: 45 }],
+    lines: [{ receiptId: duwek, netKg: 40 }],
   });
   postSale(next, {
     date: "2026-12-03",
@@ -1363,7 +1367,7 @@ export function demoState() {
     payType: "credit",
     pricePerKgPiasters: pounds(20),
     paidNowPiasters: pounds(1000),
-    lines: [{ receiptId: duwek, netKg: 100, qayemKg: 112 }],
+    lines: [{ receiptId: duwek, netKg: 100 }],
   });
   postSale(next, {
     date: "2026-12-03",
@@ -1371,7 +1375,7 @@ export function demoState() {
     payType: "credit",
     pricePerKgPiasters: pounds(20),
     paidNowPiasters: 0,
-    lines: [{ receiptId: sahel, netKg: 80, qayemKg: 88 }],
+    lines: [{ receiptId: sahel, netKg: 80 }],
   });
   postDiscount(next, {
     date: "2026-12-03",
