@@ -6,7 +6,7 @@
  * الوزن الصحيح بالكيلو. الفلوس بالقرش (1 جنيه = 100 قرش) من غير float.
  * الصافي هو الكيلو الخارج من التلاجة، والفلوس عليه. مفيش قايم ومفيش فرق عصاية.
  * استلام الدبل ممكن يتقسم على أكتر من تلاجة. الكيلو لكل تلاجة، ومجموع الحصص دبل واحد.
- * الكاش مدفوع، والأجل دين.
+ * الكاش مدفوع، والأجل دين. مصاريف العمالة اختيارية على البيعة وبيعة الفرط، ولو الأجل بتتحمل على البياع من غير ما تدخل في فلوس الموز.
  * بيعة الفرط موز آخر الدبل. الكيلو يخرج من الدبل. اللي يتسجل على البياع = الكيلو × سعر الكيلو. الصناديق مش بتتحط عليه.
  * رقم الدبل يتحدد على الأرض: أول دبل من الأرض دبل 1، والتاني دبل 2. نفس الرقم يتكرر لأرض تانية.
  * فاتورة اليوم لدبل واحد: بيع اليوم يتجمع حسب سعر الكيلو، والعمولة نسبة من حق البيع، والمصاريف اللي تاريخها اليوم ده تتخصم.
@@ -749,9 +749,10 @@ export function postLooseSale(state, input) {
   if (lines.length === 0) fail("اكتب كيلو البيعة");
   const goodsPiasters = lines.reduce((sum, line) => sum + line.goodsPiasters, 0);
   const boxesPiasters = lines.reduce((sum, line) => sum + line.boxesPiasters, 0);
+  const laborPiasters = readLabor(input);
   if (pay.payType === "cash") {
     if (paidNow !== 0) fail("بيع الكاش يتسجل مدفوع بالكامل من غير دفعة منفصلة");
-  } else if (paidNow > traderBalance(state, trader.id) + goodsPiasters) {
+  } else if (paidNow > traderBalance(state, trader.id) + goodsPiasters + laborPiasters) {
     fail("المدفوع أكبر من اللي هيبقى على البياع");
   }
   const sale = {
@@ -762,6 +763,7 @@ export function postLooseSale(state, input) {
     lines,
     goodsPiasters,
     boxesPiasters,
+    laborPiasters,
     totalPiasters: goodsPiasters + boxesPiasters,
   };
   state.looseSales.push(sale);
@@ -884,13 +886,23 @@ function readPayType(input) {
   return { payType: input.payType, installmentCount: null };
 }
 
+function readLabor(input) {
+  const labor = integer(input.laborPiasters ?? 0, "مصاريف العمالة");
+  if (labor < 0) fail("مصاريف العمالة لا تكون بالسالب");
+  return labor;
+}
+
+function chargedLabor(sale) {
+  return sale.payType && sale.payType !== "cash" ? (sale.laborPiasters || 0) : 0;
+}
+
 export function traderBalance(state, traderId) {
   let balance = 0;
   for (const sale of state.sales) {
-    if (sale.traderId === traderId && sale.payType !== "cash") balance += sale.totalPiasters;
+    if (sale.traderId === traderId && sale.payType !== "cash") balance += sale.totalPiasters + chargedLabor(sale);
   }
   for (const sale of state.looseSales || []) {
-    if (sale.traderId === traderId && sale.payType && sale.payType !== "cash") balance += sale.goodsPiasters;
+    if (sale.traderId === traderId && sale.payType && sale.payType !== "cash") balance += sale.goodsPiasters + chargedLabor(sale);
   }
   for (const payment of state.payments) {
     if (payment.traderId === traderId) balance -= payment.amountPiasters;
@@ -909,11 +921,12 @@ export function postSale(state, input) {
   const netKg = lines.reduce((sum, line) => sum + line.netKg, 0);
   const money = readSaleMoney(input, netKg);
   const pay = readPayType(input);
+  const laborPiasters = readLabor(input);
   const paidNow = integer(input.paidNowPiasters ?? 0, "المدفوع الآن");
   if (paidNow < 0) fail("المدفوع لا يكون بالسالب");
   if (pay.payType === "cash") {
     if (paidNow !== 0) fail("بيع الكاش يتسجل مدفوع بالكامل من غير دفعة منفصلة");
-  } else if (paidNow > traderBalance(state, trader.id) + money.total) {
+  } else if (paidNow > traderBalance(state, trader.id) + money.total + laborPiasters) {
     fail("المدفوع أكبر من اللي هيبقى على البياع");
   }
   const sale = {
@@ -923,6 +936,7 @@ export function postSale(state, input) {
     payType: pay.payType,
     installmentCount: pay.installmentCount,
     pricePerKgPiasters: money.price,
+    laborPiasters,
     totalPiasters: money.total,
     lines,
   };
@@ -963,6 +977,7 @@ export function updateSale(state, saleId, input) {
   sale.payType = pay.payType;
   sale.installmentCount = pay.installmentCount;
   sale.pricePerKgPiasters = money.price;
+  sale.laborPiasters = readLabor(input);
   sale.totalPiasters = money.total;
   sale.lines = lines;
   state.movements = state.movements.filter((movement) => movement.saleId !== sale.id);
