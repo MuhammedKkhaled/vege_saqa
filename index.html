@@ -13,7 +13,7 @@
 </head>
 
 <body>
-  <div id="gate">
+  <div id="gate" hidden>
     <header class="sign">
       <h1 class="brand">السنهوي</h1>
       <p class="brand-sub">سوق جملة للخضار والفاكهة · البداية موز</p>
@@ -22,15 +22,13 @@
       <form id="login-form" class="sheet">
         <h2>دخول الدفتر</h2>
         <label>البريد
-          <input name="email" type="email" autocomplete="username" required inputmode="email" value="souq@gmail.com">
+          <input name="email" type="email" autocomplete="username" required inputmode="email">
         </label>
         <label>كلمة السر
-          <input name="password" type="password" autocomplete="current-password" required value="password">
+          <input name="password" type="password" autocomplete="current-password" required>
         </label>
         <p id="login-error" class="flash error" hidden></p>
         <button class="btn" type="submit">ادخل</button>
-        <p class="help">البريد <bdi dir="ltr">souq@gmail.com</bdi></p>
-        <p class="help">كلمة السر <bdi dir="ltr">password</bdi></p>
       </form>
     </main>
   </div>
@@ -43,6 +41,7 @@
         </div>
         <p id="status-line" class="status-line"></p>
       </div>
+      <p id="sync-line" class="sync-line" role="status" hidden></p>
       <nav class="nav" aria-label="أقسام الدفتر">
         <button type="button" id="undo-step" hidden>ارجع خطوة</button>
         <button type="button" data-nav="fridges">التلاجات</button>

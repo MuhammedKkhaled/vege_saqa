@@ -1,0 +1,7 @@
+.git
+.claude
+.cursor
+node_modules
+data
+*.db
+*.db-*

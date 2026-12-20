@@ -1,0 +1,24 @@
+{
+  "name": "sanhawi",
+  "version": "1.0.0",
+  "private": true,
+  "description": "دفتر السنهوي لجملة الخضار والفاكهة",
+  "type": "module",
+  "main": "server.js",
+  "engines": {
+    "node": ">=22.13"
+  },
+  "scripts": {
+    "start": "node --disable-warning=ExperimentalWarning server.js",
+    "dev": "node --disable-warning=ExperimentalWarning --watch server.js",
+    "add-user": "node --disable-warning=ExperimentalWarning server.js add-user",
+    "set-password": "node --disable-warning=ExperimentalWarning server.js set-password",
+    "list-users": "node --disable-warning=ExperimentalWarning server.js list-users",
+    "backup": "node --disable-warning=ExperimentalWarning server.js backup",
+    "backups": "node --disable-warning=ExperimentalWarning server.js backups",
+    "restore": "node --disable-warning=ExperimentalWarning server.js restore"
+  },
+  "dependencies": {
+    "express": "^5.1.0"
+  }
+}

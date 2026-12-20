@@ -77,6 +77,28 @@ button { cursor: pointer; }
 
 .status-line.warn strong { color: #ffd0c4; }
 
+.sync-line {
+  margin: 12px 0 0;
+  padding: 8px 12px;
+  background: var(--sign-deep);
+  border-inline-start: 4px solid var(--banana);
+  font-size: 16px;
+  line-height: 1.5;
+}
+
+.sync-line.warn { border-inline-start-color: #ffd0c4; color: #ffd0c4; }
+
+.sync-line button {
+  margin-inline-start: 8px;
+  font: inherit;
+  font-weight: 700;
+  color: var(--sign-deep);
+  background: var(--banana);
+  border: 0;
+  padding: 4px 12px;
+  cursor: pointer;
+}
+
 .nav {
   display: flex;
   flex-wrap: wrap;

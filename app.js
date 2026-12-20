@@ -47,10 +47,6 @@ import {
   weightBooks,
 } from "./logic.js";
 
-const STORAGE_KEY = "sanhawi-v3";
-const SESSION_KEY = "sanhawi-session";
-const ADMIN_EMAIL = "souq@gmail.com";
-const ADMIN_PASSWORD = "password";
 const PAY_LABELS = { cash: "كاش", credit: "أجل" };
 
 let state = createState();
@@ -166,22 +162,95 @@ function esc(value) {
 let undoStack = [];
 let savedSnapshot = null;
 
+// ---------- الحفظ على السيرفر ----------
+// الدفتر كله بيتبعت للسيرفر بعد كل حركة، ومعاه رقم آخر نسخة شافها الجهاز ده.
+// لو جهاز تاني حفظ في النص، السيرفر يرفض (409) والدفتر يتحمّل من جديد.
+
+let serverVersion = 0;
+let dirty = false;
+let syncing = false;
+let syncProblem = null;
+let remoteNewer = false;
+
+async function api(method, url, body) {
+  const options = { method, headers: {}, credentials: "same-origin" };
+  if (body !== undefined) {
+    options.headers["Content-Type"] = "application/json";
+    options.body = typeof body === "string" ? body : JSON.stringify(body);
+  }
+  return fetch(url, options);
+}
+
+function renderSync() {
+  const line = document.querySelector("#sync-line");
+  if (!line) return;
+  let html = "";
+  if (syncProblem === "offline") html = "مش متصل بالسيرفر. الحركة متسجلة هنا، وهتتحفظ أول ما النت يرجع. ما تقفلش الصفحة.";
+  else if (syncProblem === "error") html = "السيرفر رفض الحفظ. حدّث الصفحة وراجع آخر حركة.";
+  else if (remoteNewer) html = `فيه حركات جديدة من جهاز تاني. <button type="button" data-pull-remote>حمّلها</button>`;
+  else if (dirty || syncing) html = "بيحفظ…";
+  line.innerHTML = html;
+  line.hidden = !html;
+  line.classList.toggle("warn", Boolean(syncProblem));
+}
+
 function save() {
   const next = JSON.stringify(state);
   if (savedSnapshot !== null && savedSnapshot !== next) {
     undoStack.push(savedSnapshot);
     if (undoStack.length > 30) undoStack.shift();
   }
+  if (savedSnapshot === next && serverVersion > 0) return;
   savedSnapshot = next;
-  localStorage.setItem(STORAGE_KEY, next);
+  dirty = true;
+  sync();
 }
 
-function undoLast() {
-  const previous = undoStack.pop();
-  if (!previous) return;
-  state = JSON.parse(previous);
-  savedSnapshot = previous;
-  localStorage.setItem(STORAGE_KEY, previous);
+async function sync() {
+  if (syncing) return;
+  syncing = true;
+  renderSync();
+  try {
+    while (dirty) {
+      dirty = false;
+      const body = `{"baseVersion":${serverVersion},"data":${savedSnapshot}}`;
+      const response = await api("PUT", "/api/ledger", body);
+      if (response.status === 409) {
+        await pullFromServer("حد تاني سجّل في الدفتر في نفس الوقت، فآخر حركة بتاعتك ما اتحفظتش. الدفتر اتحمّل من جديد، راجعه وسجّل الحركة تاني لو لسه ناقصة.");
+        break;
+      }
+      if (response.status === 401) {
+        syncProblem = null;
+        dirty = true;
+        showGate("الجلسة خلصت. ادخل تاني، والحركة هتتحفظ.");
+        break;
+      }
+      if (!response.ok) {
+        syncProblem = "error";
+        break;
+      }
+      serverVersion = (await response.json()).version;
+      syncProblem = null;
+      remoteNewer = false;
+    }
+  } catch {
+    dirty = true;
+    syncProblem = "offline";
+    setTimeout(sync, 5000);
+  } finally {
+    syncing = false;
+    renderSync();
+  }
+}
+
+async function fetchLedger() {
+  const response = await api("GET", "/api/ledger");
+  if (response.status === 401) throw Object.assign(new Error("auth"), { auth: true });
+  if (!response.ok) throw new Error("load");
+  return response.json();
+}
+
+function clearOpenEdits() {
   if (receiptInvoiceId && !state.receipts.some((item) => item.id === receiptInvoiceId)) receiptInvoiceId = null;
   if (traderId && !state.traders.some((item) => item.id === traderId)) traderId = null;
   editReceiptId = null;
@@ -190,29 +259,74 @@ function undoLast() {
   looseInvoiceId = null;
   settlementSlipId = null;
   transferReceiptId = null;
+}
+
+async function pullFromServer(message) {
+  const remote = await fetchLedger();
+  serverVersion = remote.version;
+  dirty = false;
+  syncProblem = null;
+  remoteNewer = false;
+  undoStack = [];
+  if (remote.data) {
+    state = migrateState(remote.data);
+    savedSnapshot = JSON.stringify(state);
+  }
+  clearOpenEdits();
+  setFlash(message.startsWith("حد تاني") ? "error" : "ok", message);
+  render();
+}
+
+async function checkRemote() {
+  if (!ledgerStarted || dirty || syncing || document.querySelector("#app").hidden) return;
+  try {
+    const response = await api("GET", "/api/ledger/version");
+    if (!response.ok) return;
+    const { version } = await response.json();
+    if (version > serverVersion && !remoteNewer) {
+      remoteNewer = true;
+      renderSync();
+    }
+  } catch {
+    /* النت فاصل؛ هنجرب المرة الجاية */
+  }
+}
+
+function undoLast() {
+  const previous = undoStack.pop();
+  if (!previous) return;
+  state = JSON.parse(previous);
+  savedSnapshot = previous;
+  dirty = true;
+  sync();
+  clearOpenEdits();
   setFlash("ok", "رجعت آخر خطوة.");
   render();
 }
 
-function load() {
-  const raw = localStorage.getItem(STORAGE_KEY);
-  if (!raw) {
+async function load() {
+  const remote = await fetchLedger();
+  serverVersion = remote.version;
+  undoStack = [];
+  savedSnapshot = null;
+  dirty = false;
+  syncProblem = null;
+  remoteNewer = false;
+  const parsed = remote.data;
+  if (!parsed) {
     state = demoState();
     save();
     return;
   }
-  try {
-    const parsed = JSON.parse(raw);
-    if (!parsed || !Array.isArray(parsed.fridges) || !Array.isArray(parsed.lands)) throw new Error("bad");
-    const previous = parsed.version;
-    state = migrateState(parsed);
-    if (!state || state.version !== 12) throw new Error("bad");
-    if (releaseFinishedLots(state, todayIso()) || previous !== 12) save();
-  } catch {
-    state = demoState();
-    save();
+  const previous = parsed.version;
+  const migrated = Array.isArray(parsed.fridges) && Array.isArray(parsed.lands) ? migrateState(parsed) : null;
+  if (!migrated || migrated.version !== 12) {
+    // ما نكتبش فوق دفتر على السيرفر مش فاهمينه.
+    throw new Error("bad-ledger");
   }
-  savedSnapshot = JSON.stringify(state);
+  state = migrated;
+  if (releaseFinishedLots(state, todayIso()) || previous !== 12) save();
+  else savedSnapshot = JSON.stringify(state);
 }
 
 function setFlash(kind, text) {
@@ -2133,6 +2247,13 @@ document.addEventListener("click", (event) => {
     undoLast();
     return;
   }
+  if (event.target.closest("[data-pull-remote]")) {
+    pullFromServer("اتحمّلت آخر حركات من الأجهزة التانية.").catch(() => {
+      syncProblem = "offline";
+      renderSync();
+    });
+    return;
+  }
   if (event.target.closest("[data-split-receive]")) {
     const receive = document.querySelector("#receive-form");
     const total = receiveTotalKg(receive);
@@ -2442,7 +2563,6 @@ document.addEventListener("click", (event) => {
     return;
   }
   if (event.target.closest("[data-reset-confirm]")) {
-    localStorage.removeItem(STORAGE_KEY);
     state = createState();
     addFridge(state, "تلاجة ١");
     save();
@@ -2834,19 +2954,32 @@ document.addEventListener("submit", (event) => {
 });
 
 let ledgerStarted = false;
+let listenersReady = false;
 
-function startLedger() {
-  document.querySelector("#gate").hidden = true;
-  document.querySelector("#app").hidden = false;
-  if (ledgerStarted) {
-    render();
+async function startLedger() {
+  const error = document.querySelector("#login-error");
+  try {
+    await load();
+  } catch (problem) {
+    if (problem.auth) {
+      showGate();
+      return;
+    }
+    showGate(problem.message === "bad-ledger"
+      ? "الدفتر اللي على السيرفر شكله مش مظبوط، وما اتلمسش. كلّم اللي مسؤول عن السيرفر."
+      : "مش قادر أوصل للسيرفر. اتأكد من النت وجرّب تاني.");
     return;
   }
   ledgerStarted = true;
-  load();
+  error.hidden = true;
+  document.querySelector("#gate").hidden = true;
+  document.querySelector("#app").hidden = false;
   const hash = location.hash.replace("#", "");
   if (views[hash] && hash !== "history" && hash !== "land") view = hash;
   render();
+  renderSync();
+  if (listenersReady) return;
+  listenersReady = true;
   window.addEventListener("hashchange", () => {
     const next = location.hash.replace("#", "");
     if (!views[next] || next === "history" || next === "land") return;
@@ -2871,41 +3004,73 @@ function startLedger() {
     }
     render();
   });
+  setInterval(checkRemote, 20000);
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible") checkRemote();
+  });
+  window.addEventListener("online", () => {
+    if (dirty) sync();
+  });
+  window.addEventListener("beforeunload", (event) => {
+    if (dirty || syncing) event.preventDefault();
+  });
 }
 
-function showGate() {
+function showGate(message) {
+  ledgerStarted = false;
   document.querySelector("#app").hidden = true;
   document.querySelector("#gate").hidden = false;
+  const error = document.querySelector("#login-error");
+  error.hidden = !message;
+  error.textContent = message || "";
 }
 
-document.querySelector("#login-form button[type='submit']").addEventListener("click", () => {
-  const form = document.querySelector("#login-form");
-  if (!form.email.value.trim()) form.email.value = ADMIN_EMAIL;
-  if (!form.password.value) form.password.value = ADMIN_PASSWORD;
-});
-
-document.querySelector("#login-form").addEventListener("submit", (event) => {
+document.querySelector("#login-form").addEventListener("submit", async (event) => {
   event.preventDefault();
   const form = event.target;
-  if (!form.email.value.trim()) form.email.value = ADMIN_EMAIL;
-  if (!form.password.value) form.password.value = ADMIN_PASSWORD;
-  const email = form.email.value.trim().toLowerCase();
-  const password = form.password.value;
+  const button = form.querySelector("button[type='submit']");
   const error = document.querySelector("#login-error");
-  if (email === ADMIN_EMAIL && password === ADMIN_PASSWORD) {
-    sessionStorage.setItem(SESSION_KEY, "1");
-    error.hidden = true;
+  const pendingSave = dirty ? savedSnapshot : null;
+  button.disabled = true;
+  try {
+    const response = await api("POST", "/api/login", {
+      email: form.email.value.trim().toLowerCase(),
+      password: form.password.value,
+    });
+    if (!response.ok) {
+      const body = await response.json().catch(() => ({}));
+      error.hidden = false;
+      error.textContent = body.error || "البريد أو كلمة السر مش صح.";
+      return;
+    }
     form.reset();
-    startLedger();
-    return;
+    error.hidden = true;
+    if (pendingSave) {
+      // كان فيه حركة مستنية لما الجلسة خلصت: ابعتها الأول، وبعدين حمّل الدفتر.
+      savedSnapshot = pendingSave;
+      dirty = true;
+      await sync();
+    }
+    await startLedger();
+  } catch {
+    error.hidden = false;
+    error.textContent = "مش قادر أوصل للسيرفر. اتأكد من النت وجرّب تاني.";
+  } finally {
+    button.disabled = false;
   }
-  error.hidden = false;
-  error.textContent = "البريد أو كلمة السر مش صح.";
 });
 
-document.querySelector("[data-logout]").addEventListener("click", () => {
-  sessionStorage.removeItem(SESSION_KEY);
+document.querySelector("[data-logout]").addEventListener("click", async () => {
+  if ((dirty || syncing) && !confirm("فيه حركة لسه ما اتحفظتش. تخرج برضه؟")) return;
+  try {
+    await api("POST", "/api/logout", {});
+  } catch {
+    /* حتى لو النت فاصل، اقفل الشاشة */
+  }
+  dirty = false;
   showGate();
 });
 
-if (sessionStorage.getItem(SESSION_KEY) === "1") startLedger();
+api("GET", "/api/me")
+  .then((response) => (response.ok ? startLedger() : showGate()))
+  .catch(() => showGate("مش قادر أوصل للسيرفر. اتأكد من النت وجرّب تاني."));
