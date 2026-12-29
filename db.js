@@ -66,6 +66,10 @@ export const TABLES = [
     fields: [["date", "date", "s"], ["traderId", "trader_id", "r"], ["amountPiasters", "amount_piasters", "i"], ["note", "note", "s"]],
   },
   {
+    key: "oldDebts", table: "old_debts",
+    fields: [["date", "date", "s"], ["traderId", "trader_id", "r"], ["amountPiasters", "amount_piasters", "i"], ["note", "note", "s"]],
+  },
+  {
     key: "looseSales", table: "loose_sales",
     fields: [
       ["date", "date", "s"], ["traderId", "trader_id", "r"], ["payType", "pay_type", "s"],
@@ -313,6 +317,8 @@ export function composeLedger(db) {
   for (const spec of TABLES) {
     if (absent.has(spec.key)) continue;
     if (Object.hasOwn(extra, spec.key)) continue;
+    // نسخة احتياطية .db أقدم من الجدول ده: الدفتر فيها من غيره.
+    if (!hasColumn(db, spec.table, "id")) continue;
     const rows = db.prepare(`SELECT * FROM ${spec.table} ORDER BY position`).all();
     let linesByParent = null;
     if (spec.lines) {

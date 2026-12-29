@@ -82,7 +82,7 @@ sequenceDiagram
     S->>S: composeLedger(): صفوف ← دفتر
     S-->>B: { version, data }
     alt الدفتر فاضي (version 0)
-        B->>B: demoState() دفتر التجربة
+        B->>B: createState() دفتر فاضي بتلاجة واحدة
         B->>S: PUT /api/ledger (baseVersion 0)
     else فيه دفتر
         B->>B: migrateState() لو نسخة قديمة
@@ -176,6 +176,7 @@ erDiagram
 
     traders ||--o{ payments : "دفع"
     traders ||--o{ discounts : "خصم"
+    traders ||--o{ old_debts : "مديونية قديمة"
     traders ||--o{ settlements : "إيصال تصفية"
 
     users {
@@ -294,6 +295,13 @@ erDiagram
         INTEGER amount_piasters
         TEXT note
     }
+    old_debts {
+        TEXT id PK
+        TEXT date
+        TEXT trader_id FK
+        INTEGER amount_piasters
+        TEXT note
+    }
     settlements {
         TEXT id PK
         TEXT date
@@ -344,6 +352,7 @@ erDiagram
 | `loose_sales` + `loose_sale_lines` | بيعة الفرط وسطورها | `trader_id`، وكل سطر `receipt_id` |
 | `payments` | دفعات البياعين | `trader_id → traders` |
 | `discounts` | خصومات البياعين | `trader_id → traders` |
+| `old_debts` | فلوس قديمة على البياع من قبل الدفتر، مش بيع جديد | `trader_id → traders` |
 | `settlements` | إيصالات التصفية | `trader_id → traders` |
 | `day_sheets` | عمولة فاتورة اليوم لكل دبل | `receipt_id → receipts` |
 | `ledger_revisions` | آخر 100 نسخة من الدفتر، مضغوطة | `saved_by → users` |
@@ -364,6 +373,7 @@ erDiagram
 SELECT t.name,
        COALESCE((SELECT SUM(total_piasters + labor_piasters) FROM sales WHERE trader_id = t.id AND pay_type = 'credit'), 0)
      + COALESCE((SELECT SUM(goods_piasters + labor_piasters) FROM loose_sales WHERE trader_id = t.id AND pay_type = 'credit'), 0)
+     + COALESCE((SELECT SUM(amount_piasters) FROM old_debts WHERE trader_id = t.id), 0)
      - COALESCE((SELECT SUM(amount_piasters) FROM payments WHERE trader_id = t.id), 0)
      - COALESCE((SELECT SUM(amount_piasters) FROM discounts WHERE trader_id = t.id), 0) AS balance_piasters
 FROM traders t

@@ -10,7 +10,6 @@ import {
   commissionPiasters,
   createState,
   dablDayInvoice,
-  demoState,
   formatThousandths,
   fridgeLoadThousandths,
   fridgeLots,
@@ -25,6 +24,7 @@ import {
   lotRemainingKg,
   postDiscount,
   postExpense,
+  postOldDebt,
   postLooseSale,
   postPayment,
   postReceipt,
@@ -34,12 +34,14 @@ import {
   receiptExpenseDays,
   renameFridge,
   releaseFinishedLots,
+  removeOldDebt,
   setDayCommission,
   setDayExpense,
   settleTrader,
   supplierById,
   traderBalance,
   updateLand,
+  updateOldDebt,
   updateReceipt,
   updateReceiptKg,
   updateSale,
@@ -73,7 +75,6 @@ let dayReceiptId = "";
 let editDayExpenseKind = null;
 let flash = null;
 let traderPickForm = null;
-let resetArmed = false;
 
 const formatNumber = new Intl.NumberFormat("ar-EG", { numberingSystem: "latn" });
 
@@ -314,7 +315,9 @@ async function load() {
   remoteNewer = false;
   const parsed = remote.data;
   if (!parsed) {
-    state = demoState();
+    // أول مرة: دفتر فاضي بتلاجة واحدة.
+    state = createState();
+    addFridge(state, "تلاجة ١");
     save();
     return;
   }
@@ -447,11 +450,6 @@ function landOptions(selectedId) {
   }).join("");
 }
 
-function resetControl() {
-  if (!resetArmed) return `<p><button type="button" class="btn ghost" data-reset-ask>ابدأ من غير بيانات التجربة</button></p>`;
-  return `<p><button type="button" class="btn ghost" data-reset-confirm>أكّد مسح البيانات</button></p>`;
-}
-
 function fridgeHeading(fridge) {
   if (editFridgeId !== fridge.id) {
     return `<div class="fridge-name"><h3>${esc(fridge.name)}</h3><button type="button" class="btn secondary tiny" data-edit-fridge="${fridge.id}">تعديل</button></div>`;
@@ -502,7 +500,6 @@ function renderFridges() {
       <button class="btn" type="submit">ضيف تلاجة</button>
     </form>
     <p class="footnote">الدبل مش ميزان. ممكن دبل يكون طنّين والتاني تلاتة. التلاجة تشيل أكتر من أرض، والحد على عدد الدبل مش على عدد الأراضي.</p>
-    ${resetControl()}
     ${renderTransferModal()}`;
 }
 
@@ -827,6 +824,28 @@ function renderNewTraderModal() {
   </div>`;
 }
 
+function renderOldDebtModal(trader, debt = null) {
+  return `<div class="modal-back" id="old-debt-modal">
+    <form id="old-debt-form" class="sheet modal" data-trader="${trader.id}" data-debt="${debt?.id || ""}">
+      <div class="wall-summary">
+        <h3>${debt ? "تعديل مديونية قديمة على" : "مديونية قديمة على"} ${esc(trader.name)}</h3>
+        <button type="button" class="btn secondary" data-close-old-debt>إغلاق</button>
+      </div>
+      <p class="help">فلوس كانت عليه من قبل الدفتر. بتزوّد اللي عليه، وتبان في حسابه إنها مديونية قديمة مش شراء جديد.</p>
+      <p class="form-error flash error" hidden></p>
+      <div class="grid-2">
+        <label>المبلغ جنيه<input name="amount" inputmode="decimal" required value="${debt ? piastersToInput(debt.amountPiasters) : ""}"></label>
+        <label>التاريخ<input name="date" type="date" required value="${debt?.date || todayIso()}"></label>
+      </div>
+      <label>ملاحظة<input name="note" maxlength="120" placeholder="اختياري" value="${esc(debt?.note)}"></label>
+      <p class="row">
+        <button class="btn" type="submit">${debt ? "احفظ التعديل" : "ضيف المديونية"}</button>
+        ${debt ? `<button type="button" class="btn secondary" data-remove-old-debt="${debt.id}">امسح المديونية</button>` : ""}
+      </p>
+    </form>
+  </div>`;
+}
+
 function renderSell() {
   const lots = sellGroups().map((receipts) => {
     const left = receipts.reduce((sum, receipt) => sum + lotRemainingKg(state, receipt.id), 0);
@@ -911,9 +930,11 @@ function renderTraders() {
     const slipButton = latest
       ? `<button type="button" class="btn secondary" data-settlement="${latest.id}">فاتورة التصفية</button>`
       : "";
-    const action = balance > 0
-      ? `<button type="button" class="btn secondary" data-settle="${trader.id}">صفّي</button>${slipButton}`
-      : (slipButton || "—");
+    const oldDebtButton = `<button type="button" class="btn secondary" data-old-debt="${trader.id}">مديونية قديمة</button>`;
+    const settleButton = balance > 0
+      ? `<button type="button" class="btn secondary" data-settle="${trader.id}">صفّي</button>`
+      : "";
+    const action = `${settleButton}${oldDebtButton}${slipButton}`;
     return `<tr data-trader-row data-name="${esc(trader.name)}">
       <td><button type="button" class="link" data-open-trader="${trader.id}">${esc(trader.name)}</button></td>
       <td class="${klass}">${status}</td>
@@ -1003,6 +1024,9 @@ function saleDabls(sale) {
 
 function debtEvents(traderId) {
   const events = [
+    ...(state.oldDebts || [])
+      .filter((item) => item.traderId === traderId)
+      .map((item) => ({ date: item.date, sort: 0, label: `مديونية قديمة، مش شراء جديد${item.note ? ` · ${item.note}` : ""}`, owed: item.amountPiasters, labor: 0, paid: 0, oldDebtId: item.id })),
     ...state.sales
       .filter((sale) => sale.traderId === traderId && sale.payType !== "cash")
       .map((sale) => ({ date: sale.date, sort: 1, label: "تحصيلة", owed: sale.totalPiasters, labor: sale.laborPiasters || 0, paid: 0 })),
@@ -1023,6 +1047,12 @@ function debtEvents(traderId) {
   });
 }
 
+function balanceText(traderId) {
+  const balance = traderBalance(state, traderId);
+  if (balance === 0) return "الحساب خالص.";
+  return balance > 0 ? `المتبقي عليه ${egp(balance)}.` : `بقى له رصيد ${egp(-balance)}.`;
+}
+
 function debtRows(traderId) {
   return debtEvents(traderId).map((event) => `<tr>
       <td>${esc(formatDate(event.date))}</td>
@@ -1031,6 +1061,7 @@ function debtRows(traderId) {
       <td>${event.labor ? egp(event.labor) : "—"}</td>
       <td>${event.paid ? egp(event.paid) : "—"}</td>
       <td>${event.running === 0 ? "—" : egp(event.running)}</td>
+      <td class="no-print">${event.oldDebtId ? `<button type="button" class="btn secondary" data-edit-old-debt="${event.oldDebtId}">تعديل</button>` : ""}</td>
     </tr>`).join("");
 }
 
@@ -1198,6 +1229,7 @@ function renderTrader(id) {
     <div class="statement-actions no-print">
       <button type="button" class="btn" data-print>اطبع أو PDF</button>
       ${whatsAppButton(trader)}
+      <button type="button" class="btn secondary" data-old-debt="${trader.id}">مديونية قديمة</button>
     </div>
     <p class="help no-print">واتساب يبعت صورة الجدولين. من الموبايل اختَر واتساب في المشاركة، ومن الكمبيوتر الصورة بتتنزل وتترفق في الشات.</p>
     <div class="balance-hero">
@@ -1216,11 +1248,11 @@ function renderTrader(id) {
       </table>
     </div>
     <h3>اللي عليه</h3>
-    <p class="help">الكاش مش هنا لأنه مدفوع. الأجل، ومنه بيعة الفرط، بيزيد اللي عليه. عمود العمالة داخل في المتبقي، والدفعة والخصم بينقصوه.</p>
+    <p class="help">الكاش مش هنا لأنه مدفوع. الأجل، ومنه بيعة الفرط، بيزيد اللي عليه. المديونية القديمة فلوس من قبل الدفتر، ومكتوب جنبها كده. عمود العمالة داخل في المتبقي، والدفعة والخصم بينقصوه.</p>
     <div class="table-frame">
       <table class="ledger boxed">
-        <thead><tr><th>اليوم</th><th>الحركة</th><th>عليه</th><th>العمالة</th><th>منه</th><th>المتبقي</th></tr></thead>
-        <tbody>${owed || `<tr><td colspan="6">مفيش عليه فلوس.</td></tr>`}</tbody>
+        <thead><tr><th>اليوم</th><th>الحركة</th><th>عليه</th><th>العمالة</th><th>منه</th><th>المتبقي</th><th class="no-print">تعديل</th></tr></thead>
+        <tbody>${owed || `<tr><td colspan="7">مفيش عليه فلوس.</td></tr>`}</tbody>
       </table>
     </div>
     <form id="payment-form" class="sheet no-print" data-trader="${trader.id}">
@@ -1382,8 +1414,7 @@ function renderWeight() {
     <table class="ledger">
       <thead><tr><th>التلاجة</th><th>دخل</th><th>خارج</th><th>مترحّل</th><th>متبقي</th></tr></thead>
       <tbody>${rows}</tbody>
-    </table>
-    ${resetControl()}`;
+    </table>`;
 }
 
 function renderSuppliers() {
@@ -1512,17 +1543,31 @@ function renderLoose() {
   const cards = lots.map((receipts) => {
     const left = receipts.reduce((sum, receipt) => sum + lotRemainingKg(state, receipt.id), 0);
     const group = receipts.map((receipt) => receipt.id).join(",");
-    return `<section class="sheet" data-group="${group}">
+    return `<form class="sheet loose-card">
       <h3>${esc(groupTitle(receipts))}</h3>
       <p class="help">باقي ${esc(weightText(left))} في الدبل ده</p>
       <div class="grid-2">
+        <label>التاريخ<input name="date" type="date" required value="${todayIso()}"></label>
+        ${traderField()}
+        <label>الدفع<select name="payType">
+          <option value="credit" selected>أجل</option>
+          <option value="cash">كاش</option>
+        </select></label>
+        <label>دفعة مع البيع<input name="paidNow" inputmode="decimal" placeholder="للأجل"></label>
+      </div>
+      <div class="grid-2" data-group="${group}">
         <label>الكيلو<input data-loose-kg inputmode="numeric" placeholder="اللي هيطلع"></label>
         <label>سعر الكيلو<input data-loose-price inputmode="decimal" placeholder="0"></label>
         <label>عدد الصناديق<input data-loose-boxes inputmode="numeric" placeholder="0"></label>
         <label>سعر الصندوق<input data-loose-box-price inputmode="decimal" placeholder="0"></label>
+        <label>مصاريف العمالة<input name="labor" inputmode="decimal" placeholder="اختياري، على البياع"></label>
       </div>
-      <p class="meter" data-loose-line-meter></p>
-    </section>`;
+      <p class="form-error flash error" role="status" hidden></p>
+      <div class="card-actions">
+        <p class="meter" data-loose-meter></p>
+        <button class="btn" type="submit">سجّل البيعة</button>
+      </div>
+    </form>`;
   }).join("");
   const saved = [...(state.looseSales || [])].reverse().map((sale) => {
     const trader = state.traders.find((item) => item.id === sale.traderId);
@@ -1537,22 +1582,8 @@ function renderLoose() {
   }).join("");
   return `${renderFlash()}
     <h2>بيعة فرط</h2>
-    <p class="lead">موز آخر الدبل، لبياع. اللي يتسجل عليه هو الكيلو × سعر الكيلو. مصاريف العمالة اختيارية وبتتحمل عليه لو الأجل. الصناديق مش بتتحط عليه.</p>
-    <form id="loose-form">
-      <div class="grid-3">
-        <label>التاريخ<input name="date" type="date" required value="${todayIso()}"></label>
-        ${traderField()}
-        <label>الدفع<select name="payType">
-          <option value="credit" selected>أجل</option>
-          <option value="cash">كاش</option>
-        </select></label>
-        <label>دفعة مع البيع<input name="paidNow" inputmode="decimal" placeholder="للأجل"></label>
-        <label>مصاريف العمالة<input name="labor" inputmode="decimal" placeholder="اختياري، على البياع"></label>
-      </div>
-      ${cards || "<p>مفيش موز فاضل في الدبلات.</p>"}
-      <p id="loose-meter" class="meter"></p>
-      <p><button class="btn" type="submit" ${cards ? "" : "disabled"}>سجّل البيعة</button></p>
-    </form>
+    <p class="lead">موز آخر الدبل، لبياع. كل تلاجة تتسجل لوحدها. اللي يتسجل عليه هو الكيلو × سعر الكيلو. مصاريف العمالة اختيارية وبتتحمل عليه لو الأجل. الصناديق مش بتتحط عليه.</p>
+    ${cards || "<p>مفيش موز فاضل في الدبلات.</p>"}
     <h3>فواتير البيعة</h3>
     <p class="help">الفاتورة تتطبع، وتتحفظ هنا لتابة الفواتير.</p>
     <div class="table-frame">
@@ -2160,46 +2191,32 @@ function readLooseLines(form) {
   return lines;
 }
 
-function updateLooseMeter() {
-  const form = document.querySelector("#loose-form");
-  if (!form) return;
-  let total = 0;
-  let any = false;
-  for (const section of form.querySelectorAll("[data-group]")) {
-    const meter = section.querySelector("[data-loose-line-meter]");
-    const kg = kilosToKg(section.querySelector("[data-loose-kg]").value);
-    const price = poundsToPiasters(section.querySelector("[data-loose-price]").value);
-    const boxes = kilosToKg(section.querySelector("[data-loose-boxes]").value);
-    const boxPrice = poundsToPiasters(section.querySelector("[data-loose-box-price]").value);
-    if (kg == null || price == null || boxes == null || boxPrice == null) {
-      meter.textContent = "الرقم مش مفهوم";
-      continue;
-    }
-    if (kg === 0 && boxes === 0) {
-      meter.textContent = "";
-      continue;
-    }
-    const goods = kg * price;
-    const boxesMoney = boxes * boxPrice;
-    total += goods;
-    any = true;
-    meter.textContent = `${num(kg)} كيلو × ${egp(price)} = ${egp(goods)} على البياع. الصناديق ${num(boxes)} × ${egp(boxPrice)} = ${egp(boxesMoney)}، ومش بتتحط عليه.`;
-  }
-  const grand = document.querySelector("#loose-meter");
+function updateLooseMeter(form) {
+  if (form) paintLooseMeter(form);
+  else document.querySelectorAll(".loose-card").forEach(paintLooseMeter);
+}
+
+function paintLooseMeter(form) {
+  const meter = form.querySelector("[data-loose-meter]");
+  const kg = kilosToKg(form.querySelector("[data-loose-kg]").value);
+  const price = poundsToPiasters(form.querySelector("[data-loose-price]").value);
+  const boxes = kilosToKg(form.querySelector("[data-loose-boxes]").value);
+  const boxPrice = poundsToPiasters(form.querySelector("[data-loose-box-price]").value);
   const labor = laborFromForm(form);
-  if (!grand) return;
-  if (labor == null) {
-    grand.className = "meter bad";
-    grand.textContent = "مصاريف العمالة مش مفهوم.";
+  meter.className = "meter";
+  if (kg == null || price == null || boxes == null || boxPrice == null || labor == null) {
+    meter.className = "meter bad";
+    meter.textContent = labor == null ? "مصاريف العمالة مش مفهومة." : "الرقم مش مفهوم.";
     return;
   }
-  grand.className = "meter";
-  const laborText = labor ? `، ومنها عمالة ${egp(labor)}` : "";
-  const cash = form.payType.value === "cash";
-  const charged = total + labor;
-  grand.textContent = any || labor
-    ? `${cash ? "المدفوع" : "على البياع"} ${egp(charged)}${laborText}. الصناديق مش بتتحط عليه.`
-    : "اكتب الكيلو وسعره. العمالة اختيارية، والصناديق مش بتتحط عليه.";
+  if (kg === 0 && boxes === 0 && labor === 0) {
+    meter.textContent = "اكتب الكيلو وسعره.";
+    return;
+  }
+  const goods = kg * price;
+  const laborText = labor ? ` + عمالة ${egp(labor)}` : "";
+  const boxesText = boxes ? ` الصناديق ${num(boxes)} × ${egp(boxPrice)} = ${egp(boxes * boxPrice)}، ومش بتتحط عليه.` : "";
+  meter.textContent = `${num(kg)} كيلو × ${egp(price)}${laborText} = ${egp(goods + labor)} ${form.payType.value === "cash" ? "مدفوع كاش" : "على البياع"}.${boxesText}`;
 }
 
 function onLooseSubmit(form) {
@@ -2285,6 +2302,46 @@ document.addEventListener("click", (event) => {
     }
     return;
   }
+  const oldDebtButton = event.target.closest("[data-old-debt]");
+  if (oldDebtButton) {
+    const trader = state.traders.find((item) => item.id === oldDebtButton.dataset.oldDebt);
+    if (!trader) return;
+    document.querySelector("#old-debt-modal")?.remove();
+    document.querySelector("#screen").insertAdjacentHTML("beforeend", renderOldDebtModal(trader));
+    document.querySelector("#old-debt-form [name='amount']").focus();
+    return;
+  }
+  const editOldDebt = event.target.closest("[data-edit-old-debt]");
+  if (editOldDebt) {
+    const debt = (state.oldDebts || []).find((item) => item.id === editOldDebt.dataset.editOldDebt);
+    const trader = state.traders.find((item) => item.id === debt?.traderId);
+    if (!trader) return;
+    document.querySelector("#old-debt-modal")?.remove();
+    document.querySelector("#screen").insertAdjacentHTML("beforeend", renderOldDebtModal(trader, debt));
+    document.querySelector("#old-debt-form [name='amount']").focus();
+    return;
+  }
+  const removeDebt = event.target.closest("[data-remove-old-debt]");
+  if (removeDebt) {
+    if (!removeDebt.dataset.armed) {
+      removeDebt.dataset.armed = "1";
+      removeDebt.textContent = "أكّد المسح";
+      return;
+    }
+    try {
+      const debt = removeOldDebt(state, removeDebt.dataset.removeOldDebt);
+      save();
+      setFlash("ok", `المديونية القديمة ${egp(debt.amountPiasters)} اتمسحت. ${balanceText(debt.traderId)}`);
+      render();
+    } catch (error) {
+      catchForm(error, removeDebt.closest("form"));
+    }
+    return;
+  }
+  if (event.target.closest("[data-close-old-debt]")) {
+    document.querySelector("#old-debt-modal")?.remove();
+    return;
+  }
   if (event.target.closest("[data-close-new-trader]")) {
     document.querySelector("#new-trader-modal")?.remove();
     return;
@@ -2365,7 +2422,6 @@ document.addEventListener("click", (event) => {
       editSupplierId = null;
       editLandId = null;
     }
-    resetArmed = false;
     history.replaceState(null, "", `#${view}`);
     render();
     return;
@@ -2557,29 +2613,6 @@ document.addEventListener("click", (event) => {
     updateSettlePreview();
     return;
   }
-  if (event.target.closest("[data-reset-ask]")) {
-    resetArmed = true;
-    render();
-    return;
-  }
-  if (event.target.closest("[data-reset-confirm]")) {
-    state = createState();
-    addFridge(state, "تلاجة ١");
-    save();
-    traderId = null;
-    settleId = null;
-    editSaleId = null;
-    clearFridgeId = null;
-    editFridgeId = null;
-    transferReceiptId = null;
-    editSupplierId = null;
-    editLandId = null;
-    resetArmed = false;
-    view = "fridges";
-    setFlash("ok", "الدفتر فاضي، وفيه تلاجة واحدة.");
-    render();
-    return;
-  }
   const discount = event.target.closest("[data-discount]");
   if (discount) {
     const input = document.querySelector("#discount-amount");
@@ -2638,7 +2671,8 @@ document.addEventListener("input", (event) => {
   if (event.target.closest("#receive-form")) updateReceiveMeter();
   const sellCard = event.target.closest(".sell-card");
   if (sellCard) updateSellMeter(sellCard);
-  if (event.target.closest("#loose-form")) updateLooseMeter();
+  const looseCard = event.target.closest(".loose-card");
+  if (looseCard) updateLooseMeter(looseCard);
   if (event.target.closest("#day-commission")) updateDayPreview();
   if (event.target.closest("#transfer-form")) updateTransferMeter();
   if (event.target.closest("#settle-form")) updateSettlePreview();
@@ -2667,7 +2701,8 @@ document.addEventListener("input", (event) => {
 document.addEventListener("change", (event) => {
   const sellCard = event.target.closest(".sell-card");
   if (sellCard) updateSellMeter(sellCard);
-  if (event.target.closest("#loose-form")) updateLooseMeter();
+  const looseCard = event.target.closest(".loose-card");
+  if (looseCard) updateLooseMeter(looseCard);
   if (event.target.closest("#settle-form")) updateSettlePreview();
   if (event.target.closest("#day-commission")) persistDayCommission();
   const dayPick = event.target.closest("#day-pick");
@@ -2697,7 +2732,7 @@ document.addEventListener("submit", (event) => {
       if (state.traders.some((item) => item.name.trim() === name)) throw exposed("البياع ده موجود في القائمة");
       const trader = addTrader(state, { name, phone: form.phone.value });
       save();
-      document.querySelectorAll("form.sell-card select[name='traderId'], #loose-form select[name='traderId']").forEach((select) => {
+      document.querySelectorAll("form.sell-card select[name='traderId'], form.loose-card select[name='traderId']").forEach((select) => {
         const keep = select.closest("form") === traderPickForm ? trader.id : select.value;
         select.innerHTML = traderOptions(keep);
       });
@@ -2824,7 +2859,7 @@ document.addEventListener("submit", (event) => {
       render();
       return;
     }
-    if (form.id === "loose-form") {
+    if (form.classList.contains("loose-card")) {
       onLooseSubmit(form);
       render();
       return;
@@ -2902,6 +2937,18 @@ document.addEventListener("submit", (event) => {
       settleId = null;
       settlementSlipId = result.settlementId;
       setFlash("ok", settleOutcome(trader.name, result));
+      render();
+      return;
+    }
+    if (form.id === "old-debt-form") {
+      const amount = poundsToPiasters(form.amount.value);
+      if (amount == null) throw exposed("مبلغ المديونية مش مفهوم");
+      const input = { traderId: form.dataset.trader, date: form.date.value, amountPiasters: amount, note: form.note.value };
+      if (form.dataset.debt) updateOldDebt(state, form.dataset.debt, input);
+      else postOldDebt(state, input);
+      save();
+      const trader = state.traders.find((item) => item.id === form.dataset.trader);
+      setFlash("ok", `${form.dataset.debt ? "المديونية القديمة اتعدلت وبقت" : "اتضافت مديونية قديمة"} ${egp(amount)} على ${trader.name}. ${balanceText(trader.id)}`);
       render();
       return;
     }

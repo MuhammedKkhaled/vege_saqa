@@ -42,6 +42,7 @@ export function createState() {
     sales: [],
     payments: [],
     discounts: [],
+    oldDebts: [],
     looseSales: [],
     settlements: [],
     daySheets: [],
@@ -904,6 +905,9 @@ export function traderBalance(state, traderId) {
   for (const sale of state.looseSales || []) {
     if (sale.traderId === traderId && sale.payType && sale.payType !== "cash") balance += sale.goodsPiasters + chargedLabor(sale);
   }
+  for (const debt of state.oldDebts || []) {
+    if (debt.traderId === traderId) balance += debt.amountPiasters;
+  }
   for (const payment of state.payments) {
     if (payment.traderId === traderId) balance -= payment.amountPiasters;
   }
@@ -984,6 +988,41 @@ export function updateSale(state, saleId, input) {
   pushSaleMovements(state, sale);
   releaseFinishedLots(state, sale.date, lines.map((line) => line.receiptId));
   return sale.id;
+}
+
+// فلوس كانت على البياع من قبل الدفتر. بتزوّد رصيده من غير بيع ومن غير حركة وزن.
+export function postOldDebt(state, input) {
+  const trader = state.traders.find((item) => item.id === input.traderId);
+  if (!trader) fail("البياع مش موجود");
+  const clean = cleanOldDebt(input);
+  if (!Array.isArray(state.oldDebts)) state.oldDebts = [];
+  const debt = { id: uid(), traderId: trader.id, ...clean };
+  state.oldDebts.push(debt);
+  return debt.id;
+}
+
+// التعديل والمسح مسموحين حتى لو البياع دفع بعدها: الزيادة بتبقى رصيد ليه.
+export function updateOldDebt(state, debtId, input) {
+  const debt = (state.oldDebts || []).find((item) => item.id === debtId);
+  if (!debt) fail("المديونية مش موجودة");
+  Object.assign(debt, cleanOldDebt(input));
+  return debt;
+}
+
+export function removeOldDebt(state, debtId) {
+  const debt = (state.oldDebts || []).find((item) => item.id === debtId);
+  if (!debt) fail("المديونية مش موجودة");
+  state.oldDebts = state.oldDebts.filter((item) => item.id !== debtId);
+  return debt;
+}
+
+function cleanOldDebt(input) {
+  if (!isIsoDate(input.date)) fail("تاريخ المديونية غير صالح");
+  const amount = integer(input.amountPiasters, "مبلغ المديونية");
+  if (amount < 1) fail("اكتب مبلغ المديونية");
+  const note = (input.note ?? "").trim();
+  if (note.length > 120) fail("الملاحظة طويلة");
+  return { date: input.date, amountPiasters: amount, note };
 }
 
 export function postPayment(state, input) {

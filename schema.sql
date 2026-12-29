@@ -202,6 +202,17 @@ CREATE TABLE IF NOT EXISTS discounts (
   extra           TEXT
 );
 
+-- مديونية قديمة: فلوس كانت على البياع من قبل الدفتر، مش بيع جديد.
+CREATE TABLE IF NOT EXISTS old_debts (
+  id              TEXT PRIMARY KEY,
+  position        INTEGER NOT NULL,
+  date            TEXT,
+  trader_id       TEXT REFERENCES traders(id) DEFERRABLE INITIALLY DEFERRED,
+  amount_piasters INTEGER,
+  note            TEXT,
+  extra           TEXT
+);
+
 -- إيصال التصفية: كان عليه كام، دفع كام، اتخصم كام، فاضل كام.
 CREATE TABLE IF NOT EXISTS settlements (
   id                 TEXT PRIMARY KEY,
@@ -265,5 +276,6 @@ CREATE INDEX IF NOT EXISTS movements_fridge     ON movements(fridge_id);
 CREATE INDEX IF NOT EXISTS movements_sale       ON movements(sale_id);
 CREATE INDEX IF NOT EXISTS payments_trader      ON payments(trader_id);
 CREATE INDEX IF NOT EXISTS discounts_trader     ON discounts(trader_id);
+CREATE INDEX IF NOT EXISTS old_debts_trader     ON old_debts(trader_id);
 CREATE INDEX IF NOT EXISTS settlements_trader   ON settlements(trader_id);
 CREATE INDEX IF NOT EXISTS day_sheets_receipt   ON day_sheets(receipt_id);
