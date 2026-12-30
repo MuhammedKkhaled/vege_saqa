@@ -46,7 +46,7 @@ The whole ledger is **one JS object** (`state`, shaped by `createState()` in `lo
 
 - **New field on a record:** set it in `logic.js`, then add the column in `schema.sql` and the entry in `TABLES` in `db.js`. A field with no column still survives in the row's `extra` JSON.
 - **Existing databases:** `schema.sql` is only `CREATE TABLE IF NOT EXISTS`, so it does not add columns to existing tables, and there is no migration runner. Existing databases need a manual `ALTER TABLE`; the server refuses to start if a `TABLES` column is missing.
-- **New record type:** add it to `createState()`, `schema.sql` and `TABLES`.
+- **New record type:** add it to `createState()`, `schema.sql`, `TABLES`, and `STEP_RECORDS` in `app.js` (the text the undo confirmation shows).
 - **Breaking shape change:** bump the state version (currently 12) and add a step to `migrateState`. The number is hardcoded in `createState`, in the early return and last step of `migrateState`, and twice in `load()` in `app.js`. It is separate from the save counter `ledger_meta.version` and from `SCHEMA_VERSION`.
 - **New source file:** add it to the `COPY` line in `Dockerfile`, and to `PUBLIC_FILES` in `server.js` if the browser loads it.
 

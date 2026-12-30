@@ -488,6 +488,8 @@ a.btn { display: inline-flex; align-items: center; text-decoration: none; }
   margin: 0;
 }
 
+.undo-lines { margin: 0 0 12px; padding-inline-start: 20px; display: grid; gap: 8px; line-height: 1.6; }
+
 .check div {
   background: var(--steel);
   padding: 14px;

@@ -294,6 +294,97 @@ async function checkRemote() {
   }
 }
 
+// وصف كل نوع سجل في رسالة «ارجع خطوة». الأسماء بتتقري من الدفتر الحالي.
+const STEP_RECORDS = {
+  receipts(item) {
+    if (item.sourceReceiptId) {
+      const source = state.receipts.find((other) => other.id === item.sourceReceiptId);
+      return `ترحيل ${weightText(item.kg)} (${dablLabel(item)}) من ${lotParts(source).fridge} إلى ${lotParts(item).fridge}، ${formatDate(item.date)}`;
+    }
+    return `استلام ${weightText(item.kg)} (${dablLabel(item)}) في ${lotParts(item).fridge} بسعر ${egp(item.pricePerKgPiasters)} للكيلو، ${formatDate(item.date)}`;
+  },
+  sales: (item) => `بيعة ${weightText(saleNet(item))} (${saleDabls(item)}) للبياع ${stepTrader(item)} بـ ${egp(item.totalPiasters)}${stepLabor(item)}، ${PAY_LABELS[item.payType] || "أجل"}، ${formatDate(item.date)}`,
+  looseSales: (item) => `بيعة فرط ${weightText(item.lines.reduce((sum, line) => sum + line.kg, 0))} (${looseDabls(item)}) للبياع ${stepTrader(item)} بـ ${egp(looseDue(item))}${stepLabor(item)}، ${PAY_LABELS[item.payType] || "أجل"}، ${formatDate(item.date)}`,
+  payments: (item) => `دفعة ${egp(item.amountPiasters)} من البياع ${stepTrader(item)}، ${formatDate(item.date)}`,
+  discounts: (item) => `خصم ${egp(item.amountPiasters)} للبياع ${stepTrader(item)}، ${formatDate(item.date)}`,
+  oldDebts: (item) => `مديونية قديمة ${egp(item.amountPiasters)} على البياع ${stepTrader(item)}، ${formatDate(item.date)}`,
+  expenses: (item) => `مصروف ${EXPENSE_LABELS[item.kind]} ${egp(item.amountPiasters)} على ${dablLabel(state.receipts.find((other) => other.id === item.receiptId))}، ${formatDate(item.date)}`,
+  daySheets: (item) => `عمولة ${num(item.commissionTenths / 10)}% في فاتورة اليوم على ${dablLabel(state.receipts.find((other) => other.id === item.receiptId))}، ${formatDate(item.date)}`,
+  traders: (item) => `البياع «${item.name}»`,
+  suppliers: (item) => `المورد «${item.name}»`,
+  lands: (item) => `الأرض «${item.name}»`,
+  fridges: (item) => `التلاجة «${item.name}»`,
+};
+
+function stepTrader(item) {
+  return state.traders.find((trader) => trader.id === item.traderId)?.name || "—";
+}
+
+function stepLabor(item) {
+  return item.laborPiasters ? ` وعمالة ${egp(item.laborPiasters)}` : "";
+}
+
+// الفرق بين الدفتر قبل آخر خطوة وبعدها، بالكلام.
+function describeStep(before, after) {
+  const lines = [];
+  for (const [key, describe] of Object.entries(STEP_RECORDS)) {
+    const old = new Map((before[key] || []).map((item) => [item.id, item]));
+    const added = [];
+    const pairs = [];
+    for (const item of after[key] || []) {
+      const was = old.get(item.id);
+      if (!was) added.push(item);
+      else if (JSON.stringify(was) !== JSON.stringify(item)) pairs.push([was, item]);
+      old.delete(item.id);
+    }
+    const removed = [...old.values()];
+    if (key === "expenses") {
+      // تعديل مصروف في فاتورة اليوم بيمسح القديم ويسجل واحد جديد مكانه.
+      for (const item of [...added]) {
+        const index = removed.findIndex((was) => was.receiptId === item.receiptId && was.date === item.date && was.kind === item.kind);
+        if (index < 0) continue;
+        pairs.push([removed.splice(index, 1)[0], item]);
+        added.splice(added.indexOf(item), 1);
+      }
+    }
+    for (const item of added) lines.push(`هيتلغي: ${describe(item)}`);
+    for (const item of removed) lines.push(`هيرجع بعد ما اتمسح: ${describe(item)}`);
+    for (const [was, item] of pairs) {
+      const from = describe(item);
+      const to = describe(was);
+      if (from === to) lines.push(`هيتلغي التعديل على: ${from}`);
+      else lines.push(`هيتلغي التعديل: ${from}`, `وهيرجع زي ما كان: ${to}`);
+    }
+  }
+  const known = new Set((before.movements || []).map((item) => item.id));
+  const cleared = new Map();
+  for (const item of after.movements || []) {
+    if (!item.clearId || known.has(item.id)) continue;
+    const kg = cleared.get(item.fridgeId) || 0;
+    cleared.set(item.fridgeId, kg + item.kg);
+  }
+  for (const [fridgeId, kg] of cleared) {
+    const fridge = after.fridges.find((item) => item.id === fridgeId);
+    lines.push(`هيتلغي: تفضية ${fridge?.name || "التلاجة"}، وهيرجع فيها ${weightText(kg)}`);
+  }
+  return lines.length ? lines : ["هيتلغي آخر تعديل اتسجل في الدفتر."];
+}
+
+function renderUndoModal() {
+  const lines = describeStep(JSON.parse(undoStack.at(-1)), state);
+  return `<div class="modal-back" id="undo-modal">
+    <section class="sheet modal" role="alertdialog" aria-modal="true" aria-labelledby="undo-title">
+      <h3 id="undo-title">ترجع آخر خطوة؟</h3>
+      <ul class="undo-lines">${lines.map((line) => `<li>${esc(line)}</li>`).join("")}</ul>
+      <p class="help">لو رجعتها وعاوزها تاني، هتسجلها من الأول.</p>
+      <p class="row">
+        <button type="button" class="btn" data-undo-confirm>أيوه، ارجع الخطوة</button>
+        <button type="button" class="btn secondary" data-undo-close>لا، سيبها</button>
+      </p>
+    </section>
+  </div>`;
+}
+
 function undoLast() {
   const previous = undoStack.pop();
   if (!previous) return;
@@ -2282,7 +2373,18 @@ function render() {
 
 document.addEventListener("click", (event) => {
   if (event.target.closest("#undo-step")) {
+    if (!undoStack.length) return;
+    document.querySelector("#undo-modal")?.remove();
+    document.querySelector("#screen").insertAdjacentHTML("beforeend", renderUndoModal());
+    document.querySelector("[data-undo-close]").focus();
+    return;
+  }
+  if (event.target.closest("[data-undo-confirm]")) {
     undoLast();
+    return;
+  }
+  if (event.target.closest("[data-undo-close]")) {
+    document.querySelector("#undo-modal")?.remove();
     return;
   }
   if (event.target.closest("[data-pull-remote]")) {
