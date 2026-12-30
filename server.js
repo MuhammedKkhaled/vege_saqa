@@ -22,6 +22,8 @@ const PUBLIC_FILES = {
   "/app.js": "app.js",
   "/logic.js": "logic.js",
   "/styles.css": "styles.css",
+  "/favicon.svg": "favicon.svg",
+  "/apple-touch-icon.png": "apple-touch-icon.png",
 };
 
 fs.mkdirSync(DATA_DIR, { recursive: true });
