@@ -23,6 +23,7 @@ import {
   lotOccupiedThousandths,
   lotRemainingKg,
   postDiscount,
+  looseDue,
   postExpense,
   postOldDebt,
   postLooseSale,
@@ -1032,7 +1033,7 @@ function debtEvents(traderId) {
       .map((sale) => ({ date: sale.date, sort: 1, label: "تحصيلة", owed: sale.totalPiasters, labor: sale.laborPiasters || 0, paid: 0 })),
     ...(state.looseSales || [])
       .filter((sale) => sale.traderId === traderId && sale.payType && sale.payType !== "cash")
-      .map((sale) => ({ date: sale.date, sort: 1, label: "بيعة فرط", owed: sale.goodsPiasters, labor: sale.laborPiasters || 0, paid: 0 })),
+      .map((sale) => ({ date: sale.date, sort: 1, label: sale.boxesPiasters ? `بيعة فرط، منها صناديق ${egp(sale.boxesPiasters)}` : "بيعة فرط", owed: looseDue(sale), labor: sale.laborPiasters || 0, paid: 0 })),
     ...state.payments
       .filter((item) => item.traderId === traderId)
       .map((item) => ({ date: item.date, sort: 3, label: item.note ? `دفعة · ${item.note}` : "دفعة", owed: 0, labor: 0, paid: item.amountPiasters })),
@@ -1530,11 +1531,11 @@ function renderLooseInvoice(id) {
           <tr><td colspan="7">الموز</td><td>${egp(sale.goodsPiasters)}</td></tr>
           <tr><td colspan="7">الصناديق</td><td>${egp(sale.boxesPiasters)}</td></tr>
           <tr><td colspan="7">مصاريف العمالة</td><td>${sale.laborPiasters ? egp(sale.laborPiasters) : "—"}</td></tr>
-          <tr><td colspan="7"><strong>على البياع</strong></td><td><strong>${egp(sale.goodsPiasters + (sale.laborPiasters || 0))}</strong></td></tr>
+          <tr><td colspan="7"><strong>${sale.payType === "cash" ? "المدفوع كاش" : "على البياع"}</strong></td><td><strong>${egp(looseDue(sale) + (sale.laborPiasters || 0))}</strong></td></tr>
         </tbody>
       </table>
     </div>
-    <p class="help">اللي يتسجل على البياع هو الكيلو × سعر الكيلو، ومصاريف العمالة. الكاش مدفوع ومش بيتسجل في اللي عليه. الصناديق مكتوبة في الفاتورة ومش بتتحط عليه.</p>`;
+    <p class="help">اللي يتسجل على البياع هو الكيلو × سعر الكيلو، والصناديق، ومصاريف العمالة. الكاش مدفوع ومش بيتسجل في اللي عليه.</p>`;
 }
 
 function renderLoose() {
@@ -1576,13 +1577,13 @@ function renderLoose() {
       <td>${esc(trader?.name || "—")}</td>
       <td>${esc(PAY_LABELS[sale.payType] || "—")}</td>
       <td>${esc(looseDabls(sale))}</td>
-      <td>${egp(sale.goodsPiasters)}</td>
+      <td>${egp(looseDue(sale))}</td>
       <td><button type="button" class="btn secondary" data-loose-invoice="${sale.id}">الفاتورة</button></td>
     </tr>`;
   }).join("");
   return `${renderFlash()}
     <h2>بيعة فرط</h2>
-    <p class="lead">موز آخر الدبل، لبياع. كل تلاجة تتسجل لوحدها. اللي يتسجل عليه هو الكيلو × سعر الكيلو. مصاريف العمالة اختيارية وبتتحمل عليه لو الأجل. الصناديق مش بتتحط عليه.</p>
+    <p class="lead">موز آخر الدبل، لبياع. كل تلاجة تتسجل لوحدها. اللي يتسجل عليه هو الكيلو × سعر الكيلو، ومعاه الصناديق بسعرها. مصاريف العمالة اختيارية وبتتحمل عليه لو الأجل.</p>
     ${cards || "<p>مفيش موز فاضل في الدبلات.</p>"}
     <h3>فواتير البيعة</h3>
     <p class="help">الفاتورة تتطبع، وتتحفظ هنا لتابة الفواتير.</p>
@@ -2213,10 +2214,10 @@ function paintLooseMeter(form) {
     meter.textContent = "اكتب الكيلو وسعره.";
     return;
   }
-  const goods = kg * price;
+  const due = kg * price + boxes * boxPrice + labor;
   const laborText = labor ? ` + عمالة ${egp(labor)}` : "";
-  const boxesText = boxes ? ` الصناديق ${num(boxes)} × ${egp(boxPrice)} = ${egp(boxes * boxPrice)}، ومش بتتحط عليه.` : "";
-  meter.textContent = `${num(kg)} كيلو × ${egp(price)}${laborText} = ${egp(goods + labor)} ${form.payType.value === "cash" ? "مدفوع كاش" : "على البياع"}.${boxesText}`;
+  const boxesText = boxes ? ` + ${num(boxes)} صندوق × ${egp(boxPrice)}` : "";
+  meter.textContent = `${num(kg)} كيلو × ${egp(price)}${boxesText}${laborText} = ${egp(due)} ${form.payType.value === "cash" ? "مدفوع كاش" : "على البياع"}.`;
 }
 
 function onLooseSubmit(form) {
@@ -2235,13 +2236,33 @@ function onLooseSubmit(form) {
     lines,
   });
   save();
-  if (sale.settlementId) {
-    traderId = trader;
-    settlementSlipId = sale.settlementId;
-    looseInvoiceId = null;
-    view = "traders";
-  } else looseInvoiceId = sale.id;
-  setFlash("ok", sale.payType === "cash" ? "البيعة اتسجلت كاش، والكيلو خرج من الدبل." : "البيعة اتسجلت أجل على البياع، والكيلو خرج من الدبل.");
+  const name = state.traders.find((item) => item.id === trader).name;
+  const due = egp(looseDue(sale) + sale.laborPiasters);
+  const paidText = paid > 0 && sale.payType !== "cash" ? ` ودفع منهم ${egp(paid)}.` : "";
+  stayOnLoose(form, `${sale.payType === "cash" ? `البيعة اتسجلت كاش من ${name}` : `البيعة اتسجلت أجل على ${name}`}: ${due}.${paidText} الفاتورة تحت في «فواتير البيعة».`);
+}
+
+// بعد التسجيل نفضل في نفس الصفحة: الكارد اللي اتسجل يفضى، والمكتوب في الكروت التانية يفضل.
+function stayOnLoose(form, message) {
+  const groupOf = (card) => card.querySelector("[data-group]").dataset.group;
+  const done = groupOf(form);
+  const drafts = new Map([...document.querySelectorAll(".loose-card")]
+    .filter((card) => card !== form)
+    .map((card) => [groupOf(card), [...card.querySelectorAll("input, select")].map((field) => field.value)]));
+  render();
+  let target = document.querySelector("#screen");
+  for (const card of document.querySelectorAll(".loose-card")) {
+    if (groupOf(card) === done) target = card;
+    const values = drafts.get(groupOf(card));
+    if (values) card.querySelectorAll("input, select").forEach((field, index) => { field.value = values[index]; });
+  }
+  updateLooseMeter();
+  const note = document.createElement("div");
+  note.className = "flash";
+  note.setAttribute("role", "status");
+  note.textContent = message;
+  target.prepend(note);
+  note.scrollIntoView({ block: "center" });
 }
 
 function render() {
@@ -2861,7 +2882,6 @@ document.addEventListener("submit", (event) => {
     }
     if (form.classList.contains("loose-card")) {
       onLooseSubmit(form);
-      render();
       return;
     }
     if (form.id === "day-expense") {
@@ -3072,8 +3092,21 @@ function showGate(message) {
   error.textContent = message || "";
 }
 
+function showPassword(visible) {
+  const button = document.querySelector("#toggle-password");
+  document.querySelector("#login-password").type = visible ? "text" : "password";
+  button.title = visible ? "خبّي كلمة السر" : "اظهر كلمة السر";
+  button.setAttribute("aria-label", button.title);
+}
+
+document.querySelector("#toggle-password").addEventListener("click", () => {
+  showPassword(document.querySelector("#login-password").type === "password");
+});
+
 document.querySelector("#login-form").addEventListener("submit", async (event) => {
   event.preventDefault();
+  // ترجع مخفية قبل الإرسال، عشان المتصفح يعرض يحفظها ككلمة سر.
+  showPassword(false);
   const form = event.target;
   const button = form.querySelector("button[type='submit']");
   const error = document.querySelector("#login-error");

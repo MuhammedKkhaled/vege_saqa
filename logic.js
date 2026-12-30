@@ -7,7 +7,7 @@
  * الصافي هو الكيلو الخارج من التلاجة، والفلوس عليه. مفيش قايم ومفيش فرق عصاية.
  * استلام الدبل ممكن يتقسم على أكتر من تلاجة. الكيلو لكل تلاجة، ومجموع الحصص دبل واحد.
  * الكاش مدفوع، والأجل دين. مصاريف العمالة اختيارية على البيعة وبيعة الفرط، ولو الأجل بتتحمل على البياع من غير ما تدخل في فلوس الموز.
- * بيعة الفرط موز آخر الدبل. الكيلو يخرج من الدبل. اللي يتسجل على البياع = الكيلو × سعر الكيلو. الصناديق مش بتتحط عليه.
+ * بيعة الفرط موز آخر الدبل. الكيلو يخرج من الدبل. اللي يتسجل على البياع = الكيلو × سعر الكيلو + الصناديق × سعر الصندوق.
  * رقم الدبل يتحدد على الأرض: أول دبل من الأرض دبل 1، والتاني دبل 2. نفس الرقم يتكرر لأرض تانية.
  * فاتورة اليوم لدبل واحد: بيع اليوم يتجمع حسب سعر الكيلو، والعمولة نسبة من حق البيع، والمصاريف اللي تاريخها اليوم ده تتخصم.
  * بيانات البياعين والموردين، ومنها التليفون، على الجهاز فقط ومن غير أرقام كروت. ده مش إقرار ضريبي.
@@ -753,7 +753,7 @@ export function postLooseSale(state, input) {
   const laborPiasters = readLabor(input);
   if (pay.payType === "cash") {
     if (paidNow !== 0) fail("بيع الكاش يتسجل مدفوع بالكامل من غير دفعة منفصلة");
-  } else if (paidNow > traderBalance(state, trader.id) + goodsPiasters + laborPiasters) {
+  } else if (paidNow > traderBalance(state, trader.id) + goodsPiasters + boxesPiasters + laborPiasters) {
     fail("المدفوع أكبر من اللي هيبقى على البياع");
   }
   const sale = {
@@ -897,13 +897,18 @@ function chargedLabor(sale) {
   return sale.payType && sale.payType !== "cash" ? (sale.laborPiasters || 0) : 0;
 }
 
+// فلوس بيعة الفرط على البياع: الموز والصناديق، من غير العمالة.
+export function looseDue(sale) {
+  return sale.goodsPiasters + (sale.boxesPiasters || 0);
+}
+
 export function traderBalance(state, traderId) {
   let balance = 0;
   for (const sale of state.sales) {
     if (sale.traderId === traderId && sale.payType !== "cash") balance += sale.totalPiasters + chargedLabor(sale);
   }
   for (const sale of state.looseSales || []) {
-    if (sale.traderId === traderId && sale.payType && sale.payType !== "cash") balance += sale.goodsPiasters + chargedLabor(sale);
+    if (sale.traderId === traderId && sale.payType && sale.payType !== "cash") balance += looseDue(sale) + chargedLabor(sale);
   }
   for (const debt of state.oldDebts || []) {
     if (debt.traderId === traderId) balance += debt.amountPiasters;

@@ -349,7 +349,7 @@ erDiagram
 | `movements` | كل كيلو دخل أو خرج أو اترحّل | `receipt_id`، `sale_id` أو `loose_sale_id`، التلاجات |
 | `expenses` | نولون، رص، تنزيل، إكرامية، مصاريف | `receipt_id → receipts` |
 | `sales` + `sale_lines` | التحصيلة وسطورها (الصافي من كل دبل) | `trader_id`، وكل سطر `receipt_id` |
-| `loose_sales` + `loose_sale_lines` | بيعة الفرط وسطورها | `trader_id`، وكل سطر `receipt_id` |
+| `loose_sales` + `loose_sale_lines` | بيعة الفرط وسطورها. الموز والصناديق والعمالة على البياع لو أجل | `trader_id`، وكل سطر `receipt_id` |
 | `payments` | دفعات البياعين | `trader_id → traders` |
 | `discounts` | خصومات البياعين | `trader_id → traders` |
 | `old_debts` | فلوس قديمة على البياع من قبل الدفتر، مش بيع جديد | `trader_id → traders` |
@@ -372,7 +372,7 @@ erDiagram
 ```sql
 SELECT t.name,
        COALESCE((SELECT SUM(total_piasters + labor_piasters) FROM sales WHERE trader_id = t.id AND pay_type = 'credit'), 0)
-     + COALESCE((SELECT SUM(goods_piasters + labor_piasters) FROM loose_sales WHERE trader_id = t.id AND pay_type = 'credit'), 0)
+     + COALESCE((SELECT SUM(goods_piasters + boxes_piasters + labor_piasters) FROM loose_sales WHERE trader_id = t.id AND pay_type = 'credit'), 0)
      + COALESCE((SELECT SUM(amount_piasters) FROM old_debts WHERE trader_id = t.id), 0)
      - COALESCE((SELECT SUM(amount_piasters) FROM payments WHERE trader_id = t.id), 0)
      - COALESCE((SELECT SUM(amount_piasters) FROM discounts WHERE trader_id = t.id), 0) AS balance_piasters

@@ -287,6 +287,28 @@ input[type="number"], input[type="date"] { direction: ltr; text-align: right; }
 
 #login-error { margin: 0; }
 
+.password-field { display: grid; gap: 4px; }
+.password-box { position: relative; }
+#login-form .password-box input { width: 100%; padding-right: 48px; }
+
+#toggle-password {
+  position: absolute;
+  top: 0;
+  right: 0;
+  width: 44px;
+  height: 100%;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+}
+
+/* الخط على العين معناه إن كلمة السر باينة، والدوسة هتخبّيها. */
+.eye-slash { display: none; }
+#login-password[type="text"] + #toggle-password .eye-slash { display: inline; }
+
 .nav button[data-logout] { margin-inline-start: auto; }
 
 .btn {

@@ -57,7 +57,7 @@ The whole ledger is **one JS object** (`state`, shaped by `createState()` in `lo
 - Dabl counts are integers too: `doublesTenths` (10 = one dabl) and the more precise `doublesThousandths` (1000 = one dabl), which calculations prefer when present.
 - A fridge never holds more than 2 dabl, including after a transfer. It can mix any number of lands.
 - Only net weight leaves the fridge, and money is charged on it. The older قايم (gross) weight was removed on purpose.
-- Cash sales never create debt. Trader balance = credit sales + labor on credit sales + old debts − payments − discounts. An old debt (مديونية قديمة) is money owed from before the ledger: no sale, no weight movement.
+- Cash sales never create debt. Trader balance = credit sales (a loose sale counts goods + boxes) + labor on credit sales + old debts − payments − discounts. An old debt (مديونية قديمة) is money owed from before the ledger: no sale, no weight movement.
 - Payments go against the trader's whole account, oldest first, never a single invoice. A payment or discount larger than the balance is rejected.
 - Expenses (نولون, رص, تنزيل, إكرامية) never affect weight, and can be dated on a different day from the receipt.
 
